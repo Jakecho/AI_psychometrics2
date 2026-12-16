@@ -57,15 +57,23 @@ def compare_labels(rows, raw):
     reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")), strict=True)
     if tuple(reader.fieldnames or ()) != FIELDS:
         raise ValueError("Use the unmodified template headings.")
+    known = {key[:2] for key in index}
     seen, results = set(), []
-    pending = uncertain = 0
+    pending = uncertain = stale = 0
     for line, label in enumerate(reader, 2):
         if None in label or None in label.values():
             raise ValueError(f"Row {line} has missing or extra columns.")
         key = tuple(label[k] for k in FIELDS[:4])
-        if key not in index or key in seen:
-            raise ValueError(f"Row {line} is stale, duplicated or unknown. Check the item revision.")
+        if key in seen:
+            raise ValueError(f"Row {line} is duplicated. Keep one label per item revision.")
         seen.add(key)
+        if key not in index:
+            if key[:2] in known:
+                # The item was edited after the template was downloaded; its label
+                # judged other content, so it is skipped rather than scored.
+                stale += 1
+                continue
+            raise ValueError(f"Row {line} names an unknown item. Use a template from this library.")
         row = index[key]
         ref = label["reference"].strip().casefold()
         if not ref:
@@ -85,7 +93,7 @@ def compare_labels(rows, raw):
         category = ("T" if predicted == (ref == "error") else "F") + ("P" if predicted else "N")
         results.append({"case_id": key[0], "item_id": key[1], "version": key[2],
                         "route": row["route"], "result": category})
-    return results, pending, uncertain
+    return results, pending, uncertain, stale
 
 
 def metrics(results):
@@ -135,7 +143,7 @@ def render(cases):
                            key="validation_independent_" + uploaded.file_id):
             return
         try:
-            results, pending, uncertain = compare_labels(rows, uploaded.getvalue())
+            results, pending, uncertain, stale = compare_labels(rows, uploaded.getvalue())
         except UnicodeDecodeError:
             st.error("Save the file as UTF-8 CSV.")
             return
@@ -145,6 +153,9 @@ def render(cases):
         n = len(results)
         st.write(f"Scored {n} of {len(rows)} · Missing model result {pending} · Uncertain reference {uncertain} · "
                  f"Unlabeled {len(rows)-n-pending-uncertain}")
+        if stale:
+            st.warning(f"Skipped {stale} outdated row{'s' if stale != 1 else ''}: the item changed after the "
+                       "template was downloaded. Download a new template and relabel those items.")
         if not results:
             st.warning("No scorable pairs. No accuracy estimate is available.")
             return

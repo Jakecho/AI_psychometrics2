@@ -77,7 +77,7 @@ def test_defect_metrics_use_external_labels_and_count_exclusions(environment):
     rows = list(audit.candidates(cases))
     assert "prediction" not in audit.template(rows)
     labels = ["error", "supported", "supported", "error", "supported", "uncertain", ""]
-    scored, missing, uncertain = audit.compare_labels(rows, reference(rows, labels))
+    scored, missing, uncertain, _ = audit.compare_labels(rows, reference(rows, labels))
     assert (missing, uncertain) == (1, 1)
     assert [r["result"] for r in scored] == ["TP", "FP", "TN", "FN"]
     assert [r[3] for r in audit.metrics(scored)] == [.5]*4
@@ -96,9 +96,19 @@ def test_labels_reject_duplicates_stale_self_review_and_missing_evidence(environ
     raw = reference(rows, ["error"])
     for invalid in (raw+raw.splitlines(keepends=True)[1], raw.replace(b"Reviewer", b"Fixture SME"),
                     raw.replace(b"Reviewer", b"Fixture author"), raw.replace(b"Synthetic section 3",b""),
-                    raw.replace(rows[0]["snapshot"].encode(), b"old"), raw.replace(b"error",b"yes")):
+                    raw.replace(rows[0]["item_id"].encode(), b"unknown"), raw.replace(b"error",b"yes")):
         with pytest.raises(ValueError):
             audit.compare_labels(rows, invalid)
+
+
+def test_outdated_rows_are_skipped_and_counted(environment):
+    rows = list(audit.candidates([pair()]))
+    raw = reference(rows, ["error"])
+    for old in (raw.replace(rows[0]["snapshot"].encode(), b"old"),
+                raw.replace(f',{rows[0]["version"]},'.encode(), b",0,")):
+        scored, missing, uncertain, stale = audit.compare_labels(rows, old)
+        assert (scored, missing, uncertain, stale) == ([], 0, 0, 1)
+    assert audit.compare_labels(rows, raw)[3] == 0
 
 
 def test_studio_panel_and_source_attestation(environment):
