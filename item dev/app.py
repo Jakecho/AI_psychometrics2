@@ -8,6 +8,7 @@ import streamlit as st
 
 import core
 import storage
+import validation_audit
 from ai_adapter import get_config
 from ui_editor import refresh_widgets, render_editor
 from ui_assistant import render_assistant
@@ -52,7 +53,15 @@ def commit(case, reason='Edit draft', *, specialist=False):
     if audit_only:
         saved = storage.record_specialist_run(case['id'], case['specialist_runs'][-1])
     else:
-        saved = storage.save_case(case, reason, expected_revision=case['version'] if specialist else None)
+        try:
+            saved = storage.save_case(case, reason, expected_revision=case['version'] if specialist else None)
+        except storage.StaleReview as exc:
+            st.session_state['itemdev_cases'][case['id']] = storage.load_library()['cases'][case['id']]
+            refresh_widgets(case['id'])
+            st.warning(f"{exc} Your changes were not saved.")
+            if st.button("Reload current draft", key="reload_stale_" + case["id"]):
+                st.rerun()
+            st.stop()
     case.clear()
     case.update(saved)
     st.session_state['itemdev_cases'][case['id']] = case
@@ -188,6 +197,8 @@ with st.expander('Library dashboard · all drafts and review states'):
                 st.rerun()
 st.write('')
 
+validation_audit.render(st.session_state["itemdev_cases"].values())
+
 mode_descriptions = {
     'standalone': 'Build a focused clinical question or a set under the same unchanged vignette.',
     'unfolding': 'Develop a consistent patient story with linked decisions and controlled disclosure.',
@@ -275,6 +286,9 @@ def render_mode(mode):
         events = storage.load_library().get('events', {}).get(case['id'], [])
         st.dataframe(list(reversed(events)), hide_index=True, width="stretch")
 
+
+if st.session_state.get("itemdev_mode_tab") == "Clinical Appraisal MCQ":
+    st.session_state["itemdev_mode_tab"] = core.MODES["appraisal"]
 
 for mode, tab in zip(core.MODES, st.tabs(list(core.MODES.values()), key='itemdev_mode_tab', on_change='rerun')):
     with tab:

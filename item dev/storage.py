@@ -111,6 +111,15 @@ def verify_specialist_revision(case_id, version):
             raise ValueError("The saved draft or its source permissions changed. Reopen the case and inspect the new request.")
 
 
+class StaleReview(ValueError):
+    """A review cannot be applied to content or specialist runs it did not inspect."""
+
+
+def _validation_ids(case):
+    return [r.get('request_id') for r in case.get('specialist_runs', [])
+            if r.get('role') in {'item_validation', 'evidence_review'}]
+
+
 def save_case(case, reason='Edit draft', *, expected_revision=None):
     """Save a document, preserving reviews only when clinical content is unchanged."""
     with _lock():
@@ -122,6 +131,11 @@ def save_case(case, reason='Edit draft', *, expected_revision=None):
         if (previous and saved.get('version') != previous['version']
                 and previous.get('retrieval_permissions') != saved.get('retrieval_permissions')):
             raise ValueError("Source permissions changed in another revision. Reopen this case before saving.")
+        if previous and expected_revision is None:
+            if saved.get('version', 0) < previous['version']:
+                raise StaleReview("The saved draft changed. Reopen it before saving.")
+            if _validation_ids(saved) != _validation_ids(previous):
+                raise StaleReview("The validation record changed. Inspect the new results before saving.")
         if expected_revision is not None:
             saved['reviews'] = deepcopy(previous.get('reviews', []))
             saved['review_status'] = previous['review_status']
@@ -164,6 +178,13 @@ def record_specialist_run(case_id, run):
         history = current.setdefault('specialist_runs', [])
         if not any(entry['request_id'] == run['request_id'] for entry in history):
             history.append(deepcopy(run))
+            # A retry can change the evidence for a release without editing the item.
+            # Keep the revision stable so that the comparison still links to its solve.
+            if (run.get('role') in {'item_validation', 'evidence_review'}
+                    and current.get('review_status') in {'Ready for pilot', 'Approved for use'}
+                    and any(f['code'] == 'DECISION_WORKFLOW' for f in core.validate_case(current))):
+                core.reopen_review(current, "New specialist findings require reassessment.")
+                current['updated_at'] = core.timestamp()
             _write(library)
         return deepcopy(current)
 

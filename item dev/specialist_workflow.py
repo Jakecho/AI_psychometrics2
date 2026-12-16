@@ -360,13 +360,39 @@ def _runs(case, item, role, pass_type=None):
             and r["role"] == role and (pass_type is None or r.get("pass_type") == pass_type)]
 
 
-def _current_review(case, item, pass_type, *, strict_revision=False):
-    signature = _view_signature(case, item) if pass_type == "solve" else _key_signature(case, item)
+def _latest_attempt(case, item, pass_type):
+    """A failed or blocked retry must never resurrect a superseded result."""
     if pass_type == "cueing":
         signature = _cue_signature(case)
+    else:
+        signature = _view_signature(case, item) if pass_type == "solve" else _key_signature(case, item)
     return next((r for r in _runs(case, item, "item_validation", pass_type)
-                 if r["outcome"] == "proposed" and r.get("snapshot") == signature
-                 and (not strict_revision or r["target"]["base_revision"] == case["version"])), None)
+                 if r.get("snapshot") == signature), None)
+
+
+def _current_review(case, item, pass_type, *, strict_revision=False):
+    run = _latest_attempt(case, item, pass_type)
+    if not run or run.get("outcome") != "proposed" or not run.get("response"):
+        return None
+    if strict_revision and run["target"]["base_revision"] != case["version"]:
+        return None
+    if pass_type == "compare":
+        solve = _current_review(case, item, "solve", strict_revision=strict_revision)
+        if (not solve or run.get("comparison", {}).get("solve_request_id") != solve["request_id"]
+                or solve["provider"] != run["provider"]
+                or solve["target"]["base_revision"] != run["target"]["base_revision"]):
+            return None
+    return run
+
+
+def _require_resolved_review(case, item):
+    if _human_review_current(case, item):
+        return
+    solve = _current_review(case, item, "solve")
+    compare = _current_review(case, item, "compare")
+    if (not solve or not compare or comparison_status(compare) != "agrees"
+            or review_has_findings(solve) or review_has_findings(compare)):
+        raise ValueError("Record a resolved comparison or a current human clinical review before writing rationales.")
 
 
 def _cue_signature(case):
@@ -506,10 +532,7 @@ def build_request(case, item, role, provider, *, pass_type=None):
                 inputs["solve_result"] = deepcopy(solve["response"]["payload"])
     elif role == "rationale_writing":
         approved = _approved_key(case, item)
-        compare = _current_review(case, item, "compare")
-        if (not compare or comparison_status(compare) != "agrees"
-                or review_has_findings(compare)) and not _human_review_current(case, item):
-            raise ValueError("Record a resolved comparison or a current human clinical review before writing rationales.")
+        _require_resolved_review(case, item)
         accepted = {"item": learner.stage_view(case, item["stage_id"]) | learner.item_view(case, item),
                     "approved_key_option_ids": approved}
         option_judgments = []
@@ -562,6 +585,7 @@ def validate_handoff(role, request, result):
         allowed = dm.by_id(data["source_excerpts"], "source_id")
         extracted = dm.by_id(p.get("claims", []), "claim_id")
         for claim in extracted.values():
+            subset([claim["source_id"]], allowed)
             source = allowed[claim["source_id"]]
             if claim["locator"] != source["locator"] or claim["source_date"] not in (None, source["source_date"]):
                 raise ValueError("The claim must cite the supplied locator and date.")
@@ -757,7 +781,7 @@ def _human_review_current(case, item):
 def _clinical_run_ids(case, item):
     signatures = {"solve": _view_signature(case, item), "compare": _key_signature(case, item)}
     return [r["request_id"] for r in _runs(case, item, "item_validation")
-            if r.get("pass_type") in signatures and r.get("response") and r.get("snapshot") == signatures[r["pass_type"]]]
+            if r.get("pass_type") in signatures and r.get("snapshot") == signatures[r["pass_type"]]]
 
 
 def _wording_signature(case, item):
@@ -1095,6 +1119,7 @@ def accept_proposal(case, run, actor, *, applicable_claim_ids=()):
         return assemble_candidate_options(case, item_id, p, actor, run=run)
     elif role == "rationale_writing":
         _approved_key(candidate, item)
+        _require_resolved_review(candidate, item)
         if any(i["severity"] == "blocking" for i in run["response"]["issues"]):
             raise ValueError("Resolve the blocking rationale issue before applying explanations.")
         _remember_acceptance(state, ["rationales"])
@@ -1138,11 +1163,13 @@ def review_findings(case, item):
             issues.append(str(exc))
     solve = _current_review(case, item, "solve")
     compare = _current_review(case, item, "compare")
-    latest_solves = _runs(case, item, "item_validation", "solve")
-    latest_compares = _runs(case, item, "item_validation", "compare")
-    for recent, signature in ((latest_solves, _view_signature(case, item)), (latest_compares, _key_signature(case, item))):
-        if recent and recent[0]["outcome"] in {"blocked", "needs_input"} and recent[0].get("snapshot") == signature and not _human_review_current(case, item):
-            issues.extend(i["message"] for i in recent[0]["response"]["issues"] if i["severity"] != "info")
+    if not _human_review_current(case, item):
+        for stage in ("solve", "compare"):
+            recent = _latest_attempt(case, item, stage)
+            if recent and recent.get("outcome") != "proposed":
+                issues.append(f"The latest {stage} is incomplete. Retry or record a human adjudication.")
+                issues.extend(i["message"] for i in recent.get("response", {}).get("issues", [])
+                              if i["severity"] != "info")
     if solve and not compare and not _human_review_current(case, item):
         issues.append("Complete the blinded key comparison or record a human adjudication.")
     if compare and (comparison_status(compare) != "agrees" or review_has_findings(compare) or (solve and review_has_findings(solve))) and not _human_review_current(case, item):

@@ -63,7 +63,7 @@ class ItemDevelopmentAppTests(unittest.TestCase):
     def test_starts_with_manual_authoring_without_network(self):
         app = self.start_app()
         labels = [tab.label for tab in app.tabs]
-        for expected in ("Standalone MCQ", "Unfolding Case", "Clinical Appraisal MCQ"):
+        for expected in ("Standalone MCQ", "Unfolding Case", "Clinical Appraisal"):
             self.assertIn(expected, labels)
         self.assertFalse(app.toggle(key="itemdev_ai_enabled").value)
         for mode in core.MODES:

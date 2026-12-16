@@ -6,7 +6,7 @@ A Streamlit workspace for subject-matter experts (SMEs) developing clinical asse
 | --- | --- | --- |
 | Standalone MCQ | Write a focused clinical question, or several items sharing one unchanged vignette. | Single-best-answer and multiple-selection |
 | Unfolding Case | Develop linked decisions as new clinical information becomes available. Item count and disclosure-stage count are independent. | Either format for each item |
-| Clinical Appraisal MCQ | Ask learners to evaluate a preliminary assessment, diagnostic recommendation, management plan, or referral decision. | Single-best-answer and multiple-selection |
+| Clinical Appraisal | Ask learners to evaluate a preliminary assessment, diagnostic recommendation, management plan, or referral decision. | Single-best-answer and multiple-selection |
 
 This is an authoring tool. Its learner view is a preview of authored content, not a validated operational examination platform.
 
@@ -59,12 +59,12 @@ A cloud server cannot reach an Ollama service running only on your personal comp
 5. Run structural validation and inspect issues. An incomplete draft may still be saved for later work; a passing structural check is not clinical approval.
 6. Preview the learner experience, save the case, and export it for expert review. Retain case identifiers when analyzing items that share a vignette.
 
-Each draft has five working tabs:
+Each draft has four working tabs. Unfolding Case adds a fifth tab for the case map.
 
 | Tab | Use it to |
 | --- | --- |
 | Write | Edit the vignette, blueprint, stages, items, response format, scoring, and every option with its rationale, type, proposed reasoning error, and selection role. Stage tools add, duplicate, remove, and reorder stages; 3- and 4-stage presets are editable scaffolds. A scoring preview shows how representative response patterns are scored. |
-| Case map | See stages with their nested items and open findings, the evidence-to-decision map for each item, the blueprint trace, and reasoning-phase coverage. |
+| Case map (Unfolding Case only) | See stages with their nested items and open findings, the evidence-to-decision map for each item, the blueprint trace, and reasoning-phase coverage. |
 | Cognitive model | Record facts and when they are disclosed, feature values, constraint rules, and sources. A constraint matrix lists which authored combinations are permitted. Assemble variants, read why each option was included or excluded, and add the variants to the library. |
 | Validate & review | Read structural errors, missing input, and expert-review prompts separately, then record named review decisions. Prompts include repeated options across items, later wording that reveals an earlier key, duplicate questions in one stage, and unmatched `{{placeholders}}`. |
 | Learner preview | Answer the items as a learner would. Unfolding cases reveal one stage at a time and lock earlier answers. |
@@ -172,7 +172,7 @@ Open **Cognitive model → Family Medicine decision workflow** for the selected 
 
 ### Specialist API keys
 
-In the sidebar, open **Specialist API keys**. Enter an OpenAI (ChatGPT) key, an Anthropic (Claude) key, or both. Enter keys only on a trusted host. The app sends them to the Streamlit server for the current session. Password fields always start blank. Each supplied key overrides only its provider’s server credential. Clearing a field restores that provider’s server default, if configured. Use **Clear session keys** before leaving a shared device.
+In the sidebar, open **Specialist API keys and models**. Enter an OpenAI (ChatGPT) key, an Anthropic (Claude) key, or both. Enter keys only on a trusted host. The app sends them to the Streamlit server for the current session. Password fields always start blank. Each supplied key overrides only its provider’s server credential. Clearing a field restores that provider’s server default, if configured. Use **Clear session keys** before leaving a shared device.
 
 Both model menus are visible before key entry. Select a listed model or enter a custom model ID. Role-specific model settings take priority, followed by the chosen model with your own key, then server defaults. Check the effective provider and model before approving each request. The app never uses a session model with a server key. The general assistant, embeddings and transcription do not use the specialist keys. Only enable server credentials on deployments where all authorized visitors may use them.
 
@@ -229,3 +229,13 @@ Search runs locally using concept synonyms, TF-IDF similarity and, for larger co
 Practice notes can suggest context. A retrieved guideline, study or evidence summary needs an original citation to enter clinical evidence review. The SME must mark the extracted claim applicable before linking it to a decision rule. The authoring views retain source references for reviewed features and candidates. The **Bank summaries and evidence passages** editor also accepts manual excerpts when a collection is unavailable.
 
 Run the Item Studio suite from the repository root with `.venv/bin/python -m pytest -q 'item dev'`. The local and hosted entrypoints use synthetic fixtures and mock provider transports in the tests.
+
+### Validation accuracy and precision
+
+Open **Validation accuracy and precision** above the three authoring tabs. The panel evaluates whether the latest paired solve and comparison flags items with material clinical or answer-key defects. It does not measure learner performance or establish clinical validity.
+
+1. Freeze a representative evaluation set and keep related cases and variants out of development data. Include both supported items and realistic errors. For each version, obtain an independent clinical reference decision with evidence. Keep reviewers blind to model results, adjudicate disagreements, and retain the evidence outside the app.
+2. Download the reference CSV. Keep the four identifying columns unchanged. Enter one reference per item using `error`, `supported`, or `uncertain`, with reviewer ID and the source, date and section. Leave unreviewed rows blank. Use nonidentifying IDs. Reviewers must be independent of the author and key approver. The app checks names but cannot verify identity or independence.
+3. On the same versions, run the blinded solve and comparison for each item. Upload the labels and attest to independence. No upload goes to an AI provider. Changes to an item require fresh evaluation. Export drafts before reloading a hosted session.
+4. The positive prediction is a disagreement, unresolved comparison, or material finding from either pass. Missing, failed, and superseded pairs never count as correct. Accuracy is (TP + TN) / N, precision is TP / (TP + FP), recall is TP / (TP + FN), and specificity is TN / (TN + FP). Missed defects are FN. Inspect these before any release. Review exclusions, class balance, and the model pair alongside each estimate. Zero denominators are undefined. Wilson intervals are omitted for shared cases. Use case-level resampling for linked cases and related variants.
+5. Clinical review and approval remain human decisions. Pilot and release decisions require a documented source check, content acceptance and completed rationales. An attestation cannot verify a citation or replace independent adjudication. Use field data for statistical item quality, discrimination and local dependence.

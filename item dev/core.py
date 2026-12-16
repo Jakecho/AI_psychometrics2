@@ -16,7 +16,7 @@ from string import Template
 from uuid import uuid4
 
 SCHEMA_VERSION = 1
-MODES = {"standalone": "Standalone MCQ", "unfolding": "Unfolding Case", "appraisal": "Clinical Appraisal MCQ"}
+MODES = {"standalone": "Standalone MCQ", "unfolding": "Unfolding Case", "appraisal": "Clinical Appraisal"}
 MODE_LABELS = MODES
 REASONING_PHASES = ["Identify & Interpret", "Form & Prioritize", "Decide", "Act", "Reassess & Update"]
 REASONING_GUIDANCE = {
@@ -143,15 +143,22 @@ def _example(case):
         ("Follow-up", "Reassess & Update", "Which follow-up advice is supported by the guidance?", [
             ("Seek medical help if symptoms worsen rapidly or significantly, or the patient becomes systemically very unwell", True, "These are explicit return precautions in NICE NG120.", ""),
             ("Seek medical help if symptoms do not improve after 3–4 weeks", True, "NICE includes lack of improvement after 3–4 weeks as a reason to seek medical help.", ""),
-            ("Ignore significant deterioration because the original presentation was uncomplicated", False, "New clinical information warrants reassessment.", "Failure to update"),
-            ("Assume that all new symptoms have already been assessed", False, "New symptoms are new information, not automatically covered by the earlier assessment.", "Premature closure")]),
+            ("Wait until week four to seek advice if the cough worsens rapidly", False, "New clinical information warrants reassessment.", "Failure to update"),
+            ("Request antibiotics on day 10 for the residual improving cough", False, "An improving cough on day 10 is within the expected course and does not establish an indication for antibiotics.", "Premature closure")]),
     ]
     chosen = decisions if case["mode"] == "unfolding" else [decisions[2]]
     for i, (stage, item, decision) in enumerate(zip(case["stages"], case["items"], chosen)):
         title, phase, lead, options = decision
         stage["title"] = title
         if i:
-            stage["new_information"] = "The case continues as explicitly described. No unstated treatment or examination result is assumed."
+            stage["new_information"] = "The patient reports that the cough began four days ago and has remained stable."
+        if i == 2:
+            stage["new_information"] = "The patient asks whether starting an antibiotic now would help the cough."
+        if i == 3:
+            stage["new_information"] = "At a follow-up call on day 10 the cough is improving. The patient asks what changes should prompt further medical attention."
+        if case["mode"] == "unfolding":
+            order = ((1, 0, 2, 3), (2, 3, 1, 0), (1, 3, 0, 2), (0, 2, 1, 3))[i]
+            options = [options[j] for j in order]
         if i < len(chosen) - 1:
             # A transition leads out of its stage, so the final stage has none.
             stage["transition"] = "The next item assesses a different decision using the information then shown."
@@ -165,10 +172,10 @@ def _example(case):
         item.update(title="Appraise a preliminary plan", phase="Decide", dimension="Management and referral appropriateness", format="MS", selection_instruction="Select all supported criticisms.",
                     recommendation="Start an antibiotic, a bronchodilator, and an oral corticosteroid solely because the patient has a cough. No follow-up advice is needed.",
                     lead_in="Which criticisms of the preliminary plan are supported by the displayed case and NICE guidance?",
-                    options=[new_option("Routine antibiotic treatment is not supported in the uncomplicated context described.", True, "NG120 recommendation 1.1.8 advises against antibiotics in this context."),
+                    options=[new_option("The plan offers an antibiotic despite the uncomplicated upper respiratory infection and low complication risk.", True, "NG120 recommendation 1.1.8 says to withhold antibiotics for this presentation and explain why."),
                              new_option("Bronchodilator and corticosteroid treatment lack the stated underlying airways disease indication.", True, "NG120 recommendation 1.1.6 advises against these treatments in this context without an underlying airways disease."),
-                             new_option("Follow-up and return advice can be omitted because deterioration is impossible.", False, "The case does not establish that deterioration is impossible; return advice remains relevant.", "Failure to update"),
-                             new_option("The plan is wrong because an unreported allergy is definitely present.", False, "An unreported allergy is unknown and cannot be invented as a criticism.", "Unsupported criticism")],
+                             new_option("The plan omits advice about worsening symptoms or failure to improve after 3–4 weeks.", True, "NG120 recommendation 1.1.5 calls for advice about when to seek medical help."),
+                             new_option("A documented drug allergy makes the proposed antibiotic unsuitable.", False, "An unreported allergy is unknown and cannot be invented as a criticism.", "Unsupported criticism")],
                     claims=[{"claim": "Routine treatment solely because of cough", "judgment": "Contradicted", "evidence": "The vignette explicitly states the uncomplicated context without underlying airways disease.", "dimension": "Management and referral appropriateness", "rationale": "The treatments conflict with the stated NG120 pathway.", "source": case["sources"][0]["url"]}])
     case["facts"] = [{"id": uid("fact"), "name": "Underlying airways disease", "value": "absent", "disclosed_at": case["stages"][0]["id"], "source": "Educational vignette"}]
     return case
@@ -178,6 +185,11 @@ def touch_case(case, reason="Content changed"):
     """Invalidate current approval, retaining historical review evidence."""
     case["version"] = int(case.get("version", 1)) + 1
     case["updated_at"] = timestamp()
+    return reopen_review(case, reason)
+
+
+def reopen_review(case, reason):
+    """Revoke approval without changing the content revision of a pending comparison."""
     case["review_status"] = "Draft"
     for item in case.get("items", []):
         item["review_status"] = "Draft"

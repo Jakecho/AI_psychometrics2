@@ -491,6 +491,9 @@ def _review(case, commit, prefix):
             logic = b.selectbox("Logic", labels, key=prefix + "review_logic")
             presentation = c.selectbox("Presentation", labels, key=prefix + "review_presentation")
             explicit = st.checkbox("I am recording my own review decision for this content version.", key=prefix + "review_confirm")
+            verified = st.checkbox(
+                "For pilot or release, I checked the key, distractors and rationales against current clinical "
+                "sources and documented the source, date and section above.", key=prefix + "review_evidence_confirm")
             if st.form_submit_button("Record review decision"):
                 author = case.get("author", "").strip()
                 errors = [f for f in issues if f["severity"] == "error"]
@@ -502,10 +505,15 @@ def _review(case, commit, prefix):
                     st.error("Resolve the version-specific decision workflow findings before recording this release status.")
                 elif decision in {"Ready for pilot", "Approved for use"} and errors:
                     st.error("Resolve structural errors before recording this release status.")
+                elif decision in {"Ready for pilot", "Approved for use"} and (
+                    not verified or not comments.strip() or content != "4 · Accept"
+                    or any(f["code"] in {"OPTION_RATIONALE", "CLAIM_EVIDENCE", "OPTION_TEXT", "LEAD_IN"} for f in issues)
+                ):
+                    st.error("Complete the item and rationales, accept the content and document the clinical source check before pilot or release.")
                 elif decision == "Approved for use" and stage != "Release decision":
                     st.error("Operational approval must be explicitly recorded at the Release decision step.")
                 else:
-                    case.setdefault("reviews", []).append({"id": uid("review"), "stage": stage, "reviewer": reviewer.strip(), "decision": decision, "case_version": case["version"], "timestamp": timestamp(), "content": content, "logic": logic, "presentation": presentation, "comments": comments, "requires_reassessment": False, "valid": True})
+                    case.setdefault("reviews", []).append({"id": uid("review"), "stage": stage, "reviewer": reviewer.strip(), "decision": decision, "case_version": case["version"], "timestamp": timestamp(), "content": content, "logic": logic, "presentation": presentation, "clinical_source_check": verified, "comments": comments, "requires_reassessment": False, "valid": True})
                     case["review_status"] = decision
                     _mutation(case, commit, "Record review decision")
     if case.get("empirical_records"):
@@ -672,18 +680,25 @@ def render_editor(case: dict, commit: Callable, add_cases: Callable | None = Non
     ``add_cases(list_of_cases)`` saves assembled variants as new library drafts.
     """
     prefix = widget_prefix(case["id"])
-    write, overview, model, review, preview = st.tabs(["✎ Write", "☰ Case map", "◇ Cognitive model", "✓ Validate & review", "▷ Learner preview"], key=case["id"] + "::editor_tab", on_change="rerun")
-    with write:
+    sections = ["✎ Write", "◇ Cognitive model", "✓ Validate & review", "▷ Learner preview"]
+    if case["mode"] == "unfolding":
+        sections.insert(1, "☰ Case map")
+    tab_key = case["id"] + "::editor_tab"
+    if tab_key in st.session_state and st.session_state[tab_key] not in sections:
+        st.session_state[tab_key] = sections[0]
+    tabs = dict(zip(sections, st.tabs(sections, key=tab_key, on_change="rerun")))
+    with tabs["✎ Write"]:
         _write(case, commit, prefix, case["id"] + "::selected_item_id")
-    with overview:
-        _case_map(case, prefix)
-    with model:
+    if "☰ Case map" in tabs:
+        with tabs["☰ Case map"]:
+            _case_map(case, prefix)
+    with tabs["◇ Cognitive model"]:
         selected = st.session_state.get(case["id"] + "::selected_item_id")
         item = next((i for i in case["items"] if i["id"] == selected), None)
         if item and item["stage_id"] in {s["id"] for s in case["stages"]}:
             render_workflow(case, item, commit, add_cases)
         _model(case, commit, prefix, add_cases)
-    with review:
+    with tabs["✓ Validate & review"]:
         _review(case, commit, prefix)
-    with preview:
+    with tabs["▷ Learner preview"]:
         _preview(case, prefix)

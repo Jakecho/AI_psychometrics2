@@ -406,12 +406,19 @@ class AppWorkflowTests(IsolatedLibrary):
             cid = app.session_state["itemdev_active"][mode]
             self.assertEqual(6, len(reloaded.session_state["itemdev_cases"][cid]["items"]))
 
-    def test_case_map_and_scoring_preview_render_in_every_mode(self):
+    def test_case_map_only_for_unfolding_and_scoring_preview_in_every_mode(self):
         app = self.start()
-        text = "\n".join(str(e.value) for e in app.markdown)
-        self.assertEqual(3, text.count("Evidence-to-decision map"))
-        self.assertEqual(3, text.count("Reasoning-phase coverage"))
-        self.assertGreaterEqual(len(app.dataframe), 9)
+        for mode, label in core.MODES.items():
+            with self.subTest(mode=mode):
+                panel = next(tab for tab in app.tabs if tab.label == label)
+                expected = ["✎ Write", "◇ Cognitive model", "✓ Validate & review", "▷ Learner preview"]
+                if mode == "unfolding":
+                    expected.insert(1, "☰ Case map")
+                self.assertEqual(expected, [t.label for t in panel.tabs if t.label != label])
+                self.assertTrue(any(e.label.startswith("Scoring preview") for e in panel.expander))
+                text = "\n".join(str(e.value) for e in panel.markdown)
+                self.assertEqual(mode == "unfolding", "Evidence-to-decision map" in text)
+                self.assertEqual(mode == "unfolding", "Reasoning-phase coverage" in text)
 
 
 class HostedWorkflowTests(AppWorkflowTests):

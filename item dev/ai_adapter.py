@@ -599,7 +599,7 @@ def specialist_config(role, *, session=None):
         reason = f"Enter a {provider_def['display_name']} API key in the sidebar or set {provider_def['credential_env']} on the server."
     if not reason and (not credential.isascii() or not credential.isprintable() or " " in credential):
         reason = "Check the API key for invalid characters."
-    if not reason and session_key.startswith("sk-") and (session_key.startswith("sk-ant-") != (provider == "anthropic")):
+    if not reason and credential.startswith("sk-") and (credential.startswith("sk-ant-") != (provider == "anthropic")):
         reason = "Check that the key belongs to the selected provider."
     if not reason and not model:
         reason = ("Enter the specialist model ID in the sidebar." if session_key else
