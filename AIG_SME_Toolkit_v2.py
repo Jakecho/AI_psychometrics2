@@ -529,16 +529,21 @@ Original Item:
 Decomposed Features (from Encoder):
 {encoded_json}
 
-Evaluate the item. Provide a surface match score, cognitive match score, and task match score (all 0 to 1). Calculate a final weighted score (e.g., 0.2*Surface + 0.4*Cognitive + 0.4*Task). Identify missing and misleading features. Give a final verdict (PASS, NEEDS_REVISION, FAIL).
+Evaluate the item. Provide a surface match score, cognitive match score, and task match score (all 0 to 1). Calculate the final weighted score (0.2*Surface + 0.4*Cognitive + 0.4*Task). Identify missing and misleading features. Give a final verdict (PASS, NEEDS_REVISION, FAIL).
 """
     try:
-        return provider.generate_structured(
+        result = provider.generate_structured(
             system_prompt=system_prompt,
             user_input=user_input,
             schema=DecoderOutput,
             model=model,
             temperature=temperature
         )
+        scores = (result.surface_match_score, result.cognitive_match_score, result.task_match_score)
+        if not all(0 <= score <= 1 for score in scores):
+            raise ValueError("Invalid match score")
+        result.final_score = round(0.2 * scores[0] + 0.4 * scores[1] + 0.4 * scores[2], 6)
+        return result
     except Exception:
         st.error("Decoder Agent Error. Check the selected model, credentials and input, then retry.")
         return None
@@ -975,7 +980,41 @@ def process_uploaded_file(file) -> str:
 # Streamlit App
 # ============================================================
 
+def _provider_for(name, supplied_key):
+    is_claude = name == "Claude"
+    env = "ANTHROPIC_API_KEY" if is_claude else "OPENAI_API_KEY"
+    key = supplied_key or os.getenv(env, "").strip()
+    if not key:
+        st.info(f"Enter your {name} API key to continue.")
+        st.stop()
+    if (not key.isascii() or not key.isprintable() or " " in key or
+            (key.startswith("sk-") and key.startswith("sk-ant-") != is_claude)):
+        st.warning(f"Check the key entered for {name}.")
+        st.stop()
+    return ClaudeProvider(key) if is_claude else OpenAIProvider(key)
+
+
+def _review_component(reviewer, model, kind, text, domain, context):
+    client = reviewer if isinstance(reviewer, ClaudeProvider) else reviewer.client
+    result = validate_component(client, kind, text, context, domain, model=model)
+    if result is None:
+        return None
+    if (result.get("validation_status") not in ("PASS", "NEEDS_REVISION", "FAIL")
+            or not isinstance(result.get("source_alignment"), dict)):
+        st.error("Incomplete review. Check the component and retry.")
+        return None
+    result["review_provider"] = reviewer.name
+    result["review_model"] = model
+    result["source_context_used"] = bool(context)
+    return result
+
+
+def _invalidate_reviews():
+    st.session_state.validations = {}
+
+
 def _clear_keys():
+    _invalidate_reviews()
     for name in ("toolkit_openai_key", "toolkit_claude_key"):
         st.session_state[name] = ""
 
@@ -1064,9 +1103,28 @@ def main():
         claude_model = st.selectbox("Claude model", models["anthropic"], key="toolkit_claude_model")
         use_claude = selected == "Claude"
         model = claude_model if use_claude else openai_model
+        cross_review = st.checkbox(
+            "Cross-model review", key="toolkit_cross_review", on_change=_invalidate_reviews,
+            help="Use the active provider for authoring and the other provider for review. Both API keys are required.")
+        reviewer_name = ("OpenAI" if use_claude else "Claude") if cross_review else selected
+        review_model = (openai_model if use_claude else claude_model) if cross_review else model
+        st.caption(f"Encoding, drafting and rationales · {selected} ({model})")
+        st.caption(f"Review · {reviewer_name} ({review_model})")
+        if cross_review:
+            st.info("Uses both APIs. Mode B sends the original item, including any key, and its "
+                    "decomposition to the reviewer. Mode A/C sends the selected component and "
+                    "domain when you click Validate. Reference sharing is optional.")
+        review_sources = not cross_review or st.checkbox(
+            "Share retrieved reference text with the reviewer for Mode A/C",
+            key=f"toolkit_review_sources_{selected}", on_change=_invalidate_reviews,
+            help="May include full reference text if retrieval has no index. Enable only for authorized material.")
+        review_route = (selected, model, reviewer_name, review_model, review_sources)
+        if st.session_state.get("toolkit_review_route") != review_route:
+            _invalidate_reviews()
+            st.session_state.toolkit_review_route = review_route
         temperature = 1.0
         st.session_state["_reasoning_effort"] = None
-        if model.startswith(("gpt-5", "gpt-6")):
+        if (cross_review or not use_claude) and openai_model.startswith(("gpt-5", "gpt-6")):
             st.session_state["_reasoning_effort"] = st.select_slider(
                 "Reasoning Effort", options=["low", "medium", "high"], value="medium")
         st.caption(f"Active model · {model}. Availability depends on your API account.")
@@ -1079,17 +1137,9 @@ def main():
         materials, vectors = library.setdefault(selected, ([], []))
         st.session_state.source_materials = materials
         st.session_state.vector_index = vectors
-        key = (claude_key or os.getenv("ANTHROPIC_API_KEY", "")) if use_claude else (
-            openai_key or os.getenv("OPENAI_API_KEY", ""))
-        key = key.strip()
-        if not key:
-            st.info(f"Enter your {selected} API key or select the other provider.")
-            st.stop()
-        if (not key.isascii() or not key.isprintable() or " " in key or
-                (key.startswith("sk-") and key.startswith("sk-ant-") != use_claude)):
-            st.warning(f"Check the key entered for {selected}.")
-            st.stop()
-        provider = ClaudeProvider(key) if use_claude else OpenAIProvider(key)
+        keys = {"OpenAI": openai_key, "Claude": claude_key}
+        provider = _provider_for(selected, keys[selected])
+        reviewer = _provider_for(reviewer_name, keys[reviewer_name]) if cross_review else provider
         client = provider if use_claude else provider.client
 
     # Initialize session state
@@ -1185,7 +1235,9 @@ def main():
     # ============================================================
     with tab2:
         st.header("🔍 Mode B: Item Decomposition")
-        st.markdown("Deconstruct an existing item into its deep features, cognitive model, and validate it.")
+        st.caption(f"{selected} encodes → {reviewer_name} checks the encoding against the original → "
+                   f"{selected} drafts rationales. The reviewer sees the original answer key if supplied.")
+        st.caption("The SME makes the final decision. Model scores describe feature agreement, not empirical validity.")
         
         
         col1, col2 = st.columns([1, 1])
@@ -1204,7 +1256,7 @@ def main():
                 st.warning("Please paste an item to decompose.")
             else:
                 combined_sources = _source_context(client, dec_item_text)
-                with st.spinner("Step 1: Running Encoder Agent..."):
+                with st.spinner(f"Encoding with {selected} · {model}…"):
                     encoder_out = run_encoder_agent(provider, dec_item_text, dec_domain, dec_cog_level, model, temperature)
                 
                 if encoder_out:
@@ -1212,19 +1264,25 @@ def main():
                     with st.expander("🧩 View Encoder Output (Cognitive & Content Features)", expanded=True):
                         st.json(encoder_out.model_dump())
                         
-                    with st.spinner("Step 2: Running Decoder/Validation Agent..."):
-                        decoder_out = run_decoder_agent(provider, encoder_out, dec_item_text, model, temperature)
+                    with st.spinner(f"Reviewing with {reviewer_name} · {review_model}…"):
+                        decoder_out = run_decoder_agent(reviewer, encoder_out, dec_item_text, review_model, temperature)
                     
-                    if decoder_out:
-                        st.success(f"Validation completed: Verdict = {decoder_out.validation_status}")
-                        with st.expander("📊 View Decoder Output (Match Scoring & Validation)", expanded=True):
-                            st.json(decoder_out.model_dump())
+                    if decoder_out is None:
+                        st.warning("Review incomplete. No substitute reviewer was used. Rationales were skipped.")
+                        st.stop()
+                    verdict = decoder_out.validation_status
+                    if verdict == "PASS":
+                        st.success(f"{reviewer_name} · {review_model} · PASS — pending SME review.")
+                    else:
+                        st.warning(f"{reviewer_name} · {review_model} · {verdict} — resolve flagged features before use.")
+                    with st.expander("📊 View Decoder Output (Match Scoring & Validation)", expanded=True):
+                        st.json(decoder_out.model_dump())
                     
-                    with st.spinner("Step 3: Running Rationale Agent..."):
+                    with st.spinner(f"Drafting rationales with {selected} · {model}…"):
                         rationale_out = run_rationale_agent(provider, encoder_out, dec_item_text, combined_sources, model, temperature)
                         
                     if rationale_out:
-                        st.success("Rationales generated.")
+                        st.caption("Draft rationales for SME review.")
                         with st.expander("📝 View Rationales", expanded=True):
                             st.json(rationale_out.model_dump())
                             
@@ -1239,8 +1297,12 @@ def main():
                                       (req_id, "Mode B", dec_domain, dec_cog_level))
                             c.execute("INSERT INTO items (id, request_id, stem, status) VALUES (?, ?, ?, ?)",
                                       (item_id, req_id, dec_item_text, "DECOMPOSED"))
-                            c.execute("INSERT INTO agent_runs (id, request_id, agent_type, model_provider, model_name) VALUES (?, ?, ?, ?, ?)",
-                                      (str(uuid.uuid4()), req_id, "Pipeline_Mode_B", provider.name, model))
+                            for step, owner, model_id in [
+                                ("Encoder", provider, model), ("Decoder", reviewer, review_model),
+                                ("Rationale", provider, model),
+                            ]:
+                                c.execute("INSERT INTO agent_runs (id, request_id, agent_type, model_provider, model_name) VALUES (?, ?, ?, ?, ?)",
+                                          (str(uuid.uuid4()), req_id, step, owner.name, model_id))
                             conn.commit()
                             conn.close()
                         except Exception as e:
@@ -1254,6 +1316,10 @@ def main():
             return _source_context(client, query)
 
         st.header("🎯 Mode A/C: Item Generation Pipeline")
+        st.caption(f"{selected} drafts the item. Each Validate button sends one component to "
+                   f"{reviewer_name} · {review_model}.")
+        if not review_sources:
+            st.caption("Component reviews exclude reference text.")
         
         col1, col2 = st.columns(2)
         with col1:
@@ -1336,6 +1402,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
                                     "clinical_reasoning": opt.misconception_mapped # mapped to keep UI logic intact
                                 })
 
+                            _invalidate_reviews()
                             st.session_state.item_data = {
                                 'stem': stem_result['stem'],
                                 'stem_reasoning': stem_result['deconstruct_reasoning'],
@@ -1363,7 +1430,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
             st.subheader("📝 Clinical Scenario (Stem)")
             col1, col2, col3 = st.columns([6, 1, 1])
             with col1:
-                edited_stem = st.text_area("Stem", value=item.get('stem', ''), height=150, key="stem_edit")
+                edited_stem = st.text_area("Stem", value=item.get('stem', ''), height=150, key="stem_edit", on_change=_invalidate_reviews)
             with col2:
                 if st.button("🔄 Regen", key="regen_stem"):
                     with st.spinner("Regenerating stem..."):
@@ -1373,15 +1440,17 @@ This helps the LLM understand your preferred item format and cognitive complexit
                             item['cognitive_level'], get_current_context(query), model=model, temperature=temperature
                         )
                         if stem_result:
+                            _invalidate_reviews()
                             st.session_state.item_data['stem'] = stem_result['stem']
                             st.session_state.item_data['stem_reasoning'] = stem_result['deconstruct_reasoning']
                             st.rerun()
             with col3:
                 if st.button("✓ Validate", key="val_stem"):
                     with st.spinner("Validating..."):
-                        val_result = validate_component(
-                            client, "Clinical Scenario", edited_stem, 
-                            get_current_context(edited_stem), item['domain'], model=model, temperature=temperature
+                        st.session_state.validations.pop('stem', None)
+                        val_result = _review_component(
+                            reviewer, review_model, "Clinical Scenario", edited_stem, item['domain'],
+                            get_current_context(edited_stem) if review_sources else ""
                         )
                         if val_result:
                             st.session_state.validations['stem'] = val_result
@@ -1412,6 +1481,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
                         st.success(reasoning.get('source_alignment'))
             
             if 'stem' in st.session_state.validations:
+                st.caption(f"Reviewed by {reviewer_name} · {review_model}")
                 val = st.session_state.validations['stem']
                 is_pass = val.get('validation_status') == 'PASS'
                 st.markdown(f"<div class='{'validation-pass' if is_pass else 'validation-fail'}'>", unsafe_allow_html=True)
@@ -1429,7 +1499,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
             st.subheader("❓ Question")
             col1, col2, col3 = st.columns([6, 1, 1])
             with col1:
-                edited_question = st.text_area("Question", value=item.get('question', ''), height=80, key="question_edit")
+                edited_question = st.text_area("Question", value=item.get('question', ''), height=80, key="question_edit", on_change=_invalidate_reviews)
             with col2:
                 if st.button("🔄 Regen", key="regen_q"):
                     with st.spinner("Regenerating question..."):
@@ -1438,15 +1508,17 @@ This helps the LLM understand your preferred item format and cognitive complexit
                             get_current_context(edited_stem), model=model, temperature=temperature
                         )
                         if q_result:
+                            _invalidate_reviews()
                             st.session_state.item_data['question'] = q_result['question']
                             st.session_state.item_data['question_reasoning'] = q_result['reconstruct_reasoning']
                             st.rerun()
             with col3:
                 if st.button("✓ Validate", key="val_q"):
                     with st.spinner("Validating..."):
-                        val_result = validate_component(
-                            client, "Question", edited_question, 
-                            get_current_context(edited_question), item['domain'], model=model, temperature=temperature
+                        st.session_state.validations.pop('question', None)
+                        val_result = _review_component(
+                            reviewer, review_model, "Question", edited_question, item['domain'],
+                            get_current_context(edited_question) if review_sources else ""
                         )
                         if val_result:
                             st.session_state.validations['question'] = val_result
@@ -1466,6 +1538,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
                     st.write(reasoning.get('stem_connection', 'N/A'))
                     
             if 'question' in st.session_state.validations:
+                st.caption(f"Reviewed by {reviewer_name} · {review_model}")
                 val = st.session_state.validations['question']
                 is_pass = val.get('validation_status') == 'PASS'
                 st.markdown(f"<div class='{'validation-pass' if is_pass else 'validation-fail'}'>", unsafe_allow_html=True)
@@ -1537,7 +1610,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
                             f"Option {option_label}", 
                             value=opt['text'], 
                             height=80, 
-                            key=f"opt_{i}",
+                            key=f"opt_{i}", on_change=_invalidate_reviews,
                             label_visibility="collapsed",
                             disabled=not is_included  # Disable editing if excluded
                         )
@@ -1554,6 +1627,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
                                     get_current_context(item['stem']), model=model, temperature=temperature
                                 )
                                 if new_opt:
+                                    _invalidate_reviews()
                                     mapped_opt = {
                                         "text": new_opt.text,
                                         "is_likely_correct": new_opt.is_correct,
@@ -1570,9 +1644,10 @@ This helps the LLM understand your preferred item format and cognitive complexit
                         st.write("")  # Spacer
                         if st.button("✓", key=f"val_opt_{i}", help="Validate against sources"):
                             with st.spinner("Validating..."):
-                                val_result = validate_component(
-                                    client, f"Option {option_label}", opt['text'], 
-                                    get_current_context(opt['text']), item['domain'], model=model, temperature=temperature
+                                st.session_state.validations.pop(f'opt_{i}', None)
+                                val_result = _review_component(
+                                    reviewer, review_model, f"Option {option_label}", opt['text'], item['domain'],
+                                    get_current_context(opt['text']) if review_sources else ""
                                 )
                                 if val_result:
                                     st.session_state.validations[f'opt_{i}'] = val_result
@@ -1589,6 +1664,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
                     
                     # Show validation
                     if f'opt_{i}' in st.session_state.validations:
+                        st.caption(f"Reviewed by {reviewer_name} · {review_model}")
                         val = st.session_state.validations[f'opt_{i}']
                         status_class = "validation-pass" if val['validation_status'] == "PASS" else "validation-fail"
                         with col_content:
