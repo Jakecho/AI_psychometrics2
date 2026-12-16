@@ -10,7 +10,7 @@ PROVIDERS = {
 }
 
 
-MODELS = json.loads(Path(__file__).with_name("model_options.json").read_text(encoding="utf-8"))
+MODEL_CATALOG = Path(__file__).with_name("model_options.json")
 PRESET = "Use configured model"
 CUSTOM = "Custom model ID"
 
@@ -43,7 +43,9 @@ def session_settings():
 
 
 def render_specialist_keys():
-    with st.expander("Specialist API keys", expanded=True):
+    # Pick up new model IDs on rerun even when the hosted process retains imports.
+    models = json.loads(MODEL_CATALOG.read_text(encoding="utf-8"))
+    with st.expander("Specialist API keys and models", expanded=True):
         st.caption("Use only on a trusted host. Keys go to this app server for this session. "
                    "Blank fields use server settings if available.")
         for provider, (label, model_env) in PROVIDERS.items():
@@ -51,7 +53,7 @@ def render_specialist_keys():
                 f"{label} API key", type="password", key=f"itemdev_{provider}_key",
                 autocomplete="off", on_change=_reset_approvals,
             )
-            options = MODELS[provider]
+            options = models[provider]
             if os.getenv(model_env, "").strip():
                 options = [PRESET, *options]
             name = "OpenAI" if provider == "openai" else "Claude"

@@ -5,7 +5,6 @@ its minimal requirements file in a path without spaces avoids installer command
 quoting issues while reusing the hosted isolation and settings configuration.
 """
 from pathlib import Path
-import runpy
 import sys
 
 
@@ -19,7 +18,9 @@ def main():
     application_path = str(APPLICATION_DIRECTORY)
     if application_path not in sys.path:
         sys.path.insert(0, application_path)
-    runpy.run_path(str(HOSTED_ENTRYPOINT), run_name="__main__")
+    # Expose the hosted entry as an import to Streamlit's module watcher.
+    from cloud_entry import main as run_hosted
+    run_hosted()
 
 
 if __name__ == "__main__":
