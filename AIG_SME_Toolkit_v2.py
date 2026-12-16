@@ -129,6 +129,7 @@ items with predictable psychometric properties suitable for high-stakes assessme
 """
 
 import streamlit as st
+from pathlib import Path
 from openai import OpenAI
 import json
 import uuid
@@ -295,13 +296,13 @@ class OpenAIProvider:
             }
         }
         
-        if not model.startswith("o") and not model.startswith("gpt-5"):
+        if not model.startswith("o") and not model.startswith(("gpt-5", "gpt-6")):
             kwargs["temperature"] = temperature
             
         try:
             import streamlit as _st
             re = _st.session_state.get("_reasoning_effort")
-            if re and model.startswith("gpt-5"):
+            if re and model.startswith(("gpt-5", "gpt-6")):
                 kwargs["reasoning_effort"] = re
         except Exception:
             pass
@@ -627,7 +628,7 @@ TASK:
 def _build_api_kwargs(model: str, messages: list, temperature: float, response_format: dict = None) -> dict:
     """Helper to handle o-series vs standard model kwargs"""
     kwargs = {"model": model, "messages": messages}
-    if not model.startswith("o") and not model.startswith("gpt-5"):
+    if not model.startswith("o") and not model.startswith(("gpt-5", "gpt-6")):
         kwargs["temperature"] = temperature
     if response_format:
         kwargs["response_format"] = response_format
@@ -635,7 +636,7 @@ def _build_api_kwargs(model: str, messages: list, temperature: float, response_f
     try:
         import streamlit as _st
         re = _st.session_state.get("_reasoning_effort")
-        if re and model.startswith("gpt-5"):
+        if re and model.startswith(("gpt-5", "gpt-6")):
             kwargs["reasoning_effort"] = re
     except Exception:
         pass
@@ -1055,18 +1056,17 @@ def main():
         st.subheader("Model Settings")
         selected = st.radio("Active provider", ["OpenAI", "Claude"], horizontal=True,
                             key="toolkit_provider")
-        openai_model = st.selectbox("OpenAI model", [
-            "gpt-5", "gpt-5-mini", "gpt-5.2", "gpt-5.3-chat-latest",
-            "o3", "o3-mini", "o4-mini"
+        catalog = Path(__file__).resolve().parent / "item dev" / "model_options.json"
+        models = json.loads(catalog.read_text(encoding="utf-8"))
+        openai_model = st.selectbox("OpenAI model", models["openai"] + [
+            "gpt-5.3-chat-latest", "o3", "o3-mini", "o4-mini"
         ], key="toolkit_openai_model")
-        claude_model = st.selectbox("Claude model", [
-            "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-4-6",
-        ], key="toolkit_claude_model")
+        claude_model = st.selectbox("Claude model", models["anthropic"], key="toolkit_claude_model")
         use_claude = selected == "Claude"
         model = claude_model if use_claude else openai_model
         temperature = 1.0
         st.session_state["_reasoning_effort"] = None
-        if model.startswith("gpt-5"):
+        if model.startswith(("gpt-5", "gpt-6")):
             st.session_state["_reasoning_effort"] = st.select_slider(
                 "Reasoning Effort", options=["low", "medium", "high"], value="medium")
         st.caption(f"Active model · {model}. Availability depends on your API account.")

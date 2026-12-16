@@ -72,3 +72,16 @@ def test_claude_uses_local_source_matching():
         toolkit._index_source(client, "Denominator choice", "Synthetic example")
         assert "Denominator" in toolkit._source_context(client, "Choose a denominator")
         assert not embed.called
+
+
+def test_updated_model_choices_and_request_parameters():
+    app = AppTest.from_file(str(Path(toolkit.__file__)), default_timeout=18).run()
+    assert not app.exception
+    app.selectbox(key="toolkit_openai_model").select("gpt-6.3-astra").run()
+    app.selectbox(key="toolkit_claude_model").select("claude-fable-5-2").run()
+    assert any("Active model · gpt-6.3-astra" in c.value for c in app.caption)
+    app.radio(key="toolkit_provider").set_value("Claude").run()
+    assert any("Active model · claude-fable-5-2" in c.value for c in app.caption)
+    with patch.object(toolkit.st, "session_state", {"_reasoning_effort": "medium"}):
+        kwargs = toolkit._build_api_kwargs("gpt-6.2-sol", [], 1)
+        assert kwargs["reasoning_effort"] == "medium" and "temperature" not in kwargs

@@ -174,7 +174,7 @@ Open **Cognitive model → Family Medicine decision workflow** for the selected 
 
 In the sidebar, open **Specialist API keys**. Enter an OpenAI (ChatGPT) key, an Anthropic (Claude) key, or both. Enter keys only on a trusted host. The app sends them to the Streamlit server for the current session. Password fields always start blank. Each supplied key overrides only its provider’s server credential. Clearing a field restores that provider’s server default, if configured. Use **Clear session keys** before leaving a shared device.
 
-If there is no server default model, the corresponding model ID field appears after key entry. Role-specific settings take priority, followed by server defaults and then the session model. The app never uses a session model with a server key. The general assistant, embeddings and transcription do not use the specialist keys. Only enable server credentials on deployments where all authorized visitors may use them.
+Both model menus are visible before key entry. Select a listed model or enter a custom model ID. Role-specific model settings take priority, followed by the chosen model with your own key, then server defaults. Check the effective provider and model before approving each request. The app never uses a session model with a server key. The general assistant, embeddings and transcription do not use the specialist keys. Only enable server credentials on deployments where all authorized visitors may use them.
 
 Turn on **AI assistance**, open **Family Medicine specialists**, confirm the destination and approve the projected context before running a specialist. Changing a session credential resets approval. No API call is made by entering a key.
 

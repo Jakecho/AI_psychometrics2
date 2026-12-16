@@ -685,11 +685,12 @@ def test_drafting_cannot_change_locked_wording():
 @pytest.mark.parametrize("role,provider", [("bank_retrieval", "openai"), ("evidence_review", "anthropic")])
 def test_session_key_is_scoped_to_selected_specialist(role, provider, monkeypatch):
     case, item = task_case()
-    settings = {"openai": ("first-session-token", "unused"),
-                "anthropic": ("second-session-token", "unused")}
+    settings = {"openai": ("first-session-token", "gpt-6.3-astra"),
+                "anthropic": ("second-session-token", "claude-opus-5-5")}
     route = ai.specialist_config(role, session=settings)
     assert route["configured"] and route["provider"] == provider
-    assert route == ai.specialist_config(role)
+    assert route["model"] == settings[provider][1]
+    assert route["model"] != ai.specialist_config(role)["model"]
     req = sw.build_request(case, item, role, provider)
     result = result_for(role, req, case)
     with patch.object(ai, "_http", side_effect=lambda http: transport(http.full_url, result)) as send:
@@ -698,6 +699,7 @@ def test_session_key_is_scoped_to_selected_specialist(role, provider, monkeypatc
     assert outbound.get_header("Authorization") == ("Bearer first-session-token" if provider == "openai" else None)
     assert outbound.get_header("X-api-key") == ("second-session-token" if provider == "anthropic" else None)
     audit = sw.specialist_run(case, item, req, role, route, response=received)
+    assert json.loads(outbound.data)["model"] == settings[provider][1]
     for key, _ in settings.values():
         assert key not in outbound.data.decode() and key not in json.dumps(audit)
     for name, value in SETTINGS.items():
@@ -719,6 +721,7 @@ def test_sidebar_keys_are_masked_and_isolated(tmp_path, monkeypatch):
     assert all(w.proto.type == 1 and not w.value for w in first.text_input)
     first.text_input(key="itemdev_openai_key").set_value("only-in-first").run()
     first.text_input(key="itemdev_anthropic_key").set_value("second-key").run()
+    first.selectbox(key="itemdev_openai_choice").select("Custom model ID").run()
     first.text_input(key="itemdev_openai_model").set_value("mock-model").run()
     assert ai.specialist_config("bank_retrieval", session={"openai": ("only-in-first", "mock-model")})["configured"]
     assert not ai.specialist_config("bank_retrieval")["configured"]
@@ -727,3 +730,21 @@ def test_sidebar_keys_are_masked_and_isolated(tmp_path, monkeypatch):
     first.button(key="itemdev_clear_keys").click().run()
     assert not first.exception
     assert len(first.text_input) == 2 and all(not widget.value for widget in first.text_input)
+
+def test_visible_model_choices_and_route_priority(monkeypatch):
+    app = AppTest.from_string(
+        "import streamlit as st\nfrom ui_specialist_keys import render_specialist_keys, session_settings\n"
+        "render_specialist_keys()\nst.session_state['resolved'] = session_settings()").run()
+    assert not app.exception and len(app.selectbox) == 2
+    app.selectbox(key="itemdev_openai_choice").select("gpt-6.3-astra").run()
+    app.selectbox(key="itemdev_anthropic_choice").select("claude-fable-5-2").run()
+    assert app.session_state["resolved"] == {}
+    app.text_input(key="itemdev_openai_key").set_value("session-first").run()
+    app.text_input(key="itemdev_anthropic_key").set_value("session-second").run()
+    settings = app.session_state["resolved"]
+    assert ai.specialist_config("bank_retrieval", session=settings)["model"] == "gpt-6.3-astra"
+    assert ai.specialist_config("evidence_review", session=settings)["model"] == "claude-fable-5-2"
+    monkeypatch.setenv("ITEMDEV_AGENT_ROUTES", '{"bank_retrieval":{"provider":"openai","model":"pinned"}}')
+    assert ai.specialist_config("bank_retrieval", session=settings)["model"] == "pinned"
+    app.button(key="itemdev_clear_keys").click().run()
+    assert app.session_state["resolved"] == {}

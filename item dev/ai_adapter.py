@@ -587,10 +587,10 @@ def specialist_config(role, *, session=None):
     except ValueError:
         reason = "The route override is invalid. Check ITEMDEV_AGENT_ROUTES."
     provider_def = registry["providers"][provider]
-    model = model or os.environ.get(provider_def["default_model_env"], "").strip()
     session_key, session_model = (session or {}).get(provider, ("", ""))
     if not model and session_key:
         model = session_model
+    model = model or os.environ.get(provider_def["default_model_env"], "").strip()
     if model and (model.lower().startswith("sk-") or any(key in model for key in _specialist_secrets(session))):
         reason = "The configured model identifier is invalid."
         model = ""
