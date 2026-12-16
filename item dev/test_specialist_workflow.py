@@ -535,6 +535,9 @@ def test_specialist_authoring_through_both_streamlit_entrypoints(hosted, tmp_pat
         }
     else:
         storage.save_case(case)
+    # Exercise session overrides on the hosted entry and server fallback locally.
+    openai_key = "hosted-session-gpt" if hosted else SETTINGS["OPENAI_API_KEY"]
+    claude_key = "hosted-session-claude" if hosted else SETTINGS["ANTHROPIC_API_KEY"]
     sent = []
     pending = ["bank_retrieval"]
     def http(request):
@@ -546,10 +549,10 @@ def test_specialist_authoring_through_both_streamlit_entrypoints(hosted, tmp_pat
             return b'{"choices":[{"message":{"content":"Mock legacy assistance."}}]}', "application/json"
         role = pending[0]
         if "openai.com" in request.full_url:
-            assert request.get_header("Authorization") == "Bearer " + SETTINGS["OPENAI_API_KEY"]
+            assert request.get_header("Authorization") == "Bearer " + openai_key
             inputs = json.loads(body["input"])
         else:
-            assert request.get_header("X-api-key") == SETTINGS["ANTHROPIC_API_KEY"]
+            assert request.get_header("X-api-key") == claude_key
             inputs = json.loads(body["messages"][0]["content"])
         sent.append(role)
         return transport(request.full_url, result_for(role, inputs, case))
@@ -563,6 +566,11 @@ def test_specialist_authoring_through_both_streamlit_entrypoints(hosted, tmp_pat
             side_effect=lambda: configure_mock_secrets()) if hosted else patch.object(cloud_entry, "ALLOWED_SECRET_ENV", cloud_entry.ALLOWED_SECRET_ENV):
         app.run()
         verify_ui()
+        assert not app.text_input(key="itemdev_openai_key").value
+        assert not app.text_input(key="itemdev_anthropic_key").value
+        if hosted:
+            app.text_input(key="itemdev_openai_key").set_value(openai_key)
+            app.text_input(key="itemdev_anthropic_key").set_value(claude_key).run()
         assert not sent and not app.toggle(key="itemdev_ai_enabled").value
         app.toggle(key="itemdev_ai_enabled").set_value(True).run()
         app.text_area(key=cid + "::ai:request").set_value("Explain the synthetic task.")
@@ -617,6 +625,7 @@ def test_specialist_authoring_through_both_streamlit_entrypoints(hosted, tmp_pat
         assert sent == ["general", "bank_retrieval", "evidence_review", "key_feature_modeling", "item_drafting",
                         "distractor_modeling", "item_validation", "item_validation", "rationale_writing"]
         assert len(current()["specialist_runs"]) == 8
+        assert openai_key not in json.dumps(current()) and claude_key not in json.dumps(current())
         assert not any(v in core.export_markdown(current()) for k, v in SETTINGS.items() if k.endswith("KEY"))
         assert (tmp_path / "library.json").exists() is not hosted
 
@@ -671,3 +680,50 @@ def test_drafting_cannot_change_locked_wording():
     with patch.object(ai, "_http", return_value=transport("openai.com", response)):
         with pytest.raises(ai.AdapterError, match="inconsistent references"):
             ai.dispatch_specialist("item_drafting", req, True, approved_route=("openai", "mock-gpt"))
+
+
+@pytest.mark.parametrize("role,provider", [("bank_retrieval", "openai"), ("evidence_review", "anthropic")])
+def test_session_key_is_scoped_to_selected_specialist(role, provider, monkeypatch):
+    case, item = task_case()
+    settings = {"openai": ("first-session-token", "unused"),
+                "anthropic": ("second-session-token", "unused")}
+    route = ai.specialist_config(role, session=settings)
+    assert route["configured"] and route["provider"] == provider
+    assert route == ai.specialist_config(role)
+    req = sw.build_request(case, item, role, provider)
+    result = result_for(role, req, case)
+    with patch.object(ai, "_http", side_effect=lambda http: transport(http.full_url, result)) as send:
+        received = ai.dispatch_specialist(role, req, True, approved_route=(provider, route["model"]), session=settings)
+    outbound = send.call_args.args[0]
+    assert outbound.get_header("Authorization") == ("Bearer first-session-token" if provider == "openai" else None)
+    assert outbound.get_header("X-api-key") == ("second-session-token" if provider == "anthropic" else None)
+    audit = sw.specialist_run(case, item, req, role, route, response=received)
+    for key, _ in settings.values():
+        assert key not in outbound.data.decode() and key not in json.dumps(audit)
+    for name, value in SETTINGS.items():
+        assert os.environ[name] == value
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert not ai.specialist_config(role)["configured"]
+    assert ai.specialist_config(role, session=settings)["configured"]
+    assert not ai.specialist_config(role, session={provider: ("invalid\nheader", "")})["configured"]
+
+
+def test_sidebar_keys_are_masked_and_isolated(tmp_path, monkeypatch):
+    for name in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ITEMDEV_OPENAI_MODEL", "ITEMDEV_ANTHROPIC_MODEL"]:
+        monkeypatch.delenv(name)
+    first = AppTest.from_string(
+        "from ui_specialist_keys import render_specialist_keys\nrender_specialist_keys()").run()
+    assert not first.exception
+    assert len(first.text_input) == 2
+    assert all(w.proto.type == 1 and not w.value for w in first.text_input)
+    first.text_input(key="itemdev_openai_key").set_value("only-in-first").run()
+    first.text_input(key="itemdev_anthropic_key").set_value("second-key").run()
+    first.text_input(key="itemdev_openai_model").set_value("mock-model").run()
+    assert ai.specialist_config("bank_retrieval", session={"openai": ("only-in-first", "mock-model")})["configured"]
+    assert not ai.specialist_config("bank_retrieval")["configured"]
+    second = AppTest.from_string("from ui_specialist_keys import render_specialist_keys\nrender_specialist_keys()").run()
+    assert all(not widget.value for widget in second.text_input)
+    first.button(key="itemdev_clear_keys").click().run()
+    assert not first.exception
+    assert len(first.text_input) == 2 and all(not widget.value for widget in first.text_input)

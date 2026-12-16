@@ -1,7 +1,7 @@
 """Optional, explicitly invoked AI and recorded-voice adapters.
 
 The manual authoring workflow has no dependency on this module making a request.
-Configuration is read from the server process environment; credentials are never
+Specialists also accept session credentials. Credentials are never
 returned by ``get_config``. Calls require ``enabled is True`` and never mutate a
 case or apply a proposal. Ollama request shape follows its documented /api/chat
 API: https://docs.ollama.com/api/chat.
@@ -165,7 +165,7 @@ def _http(request: urllib.request.Request) -> tuple[bytes, str]:
             content_type = response.headers.get("Content-Type", "application/json")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            message = "The configured provider rejected authorization. Check its server-side credentials."
+            message = "The configured provider rejected authorization. Check the selected provider’s API key."
         elif exc.code in (301, 302, 303, 307, 308):
             message = "The provider redirected the request. Configure its final endpoint explicitly."
         elif exc.code == 404:
@@ -554,7 +554,20 @@ def specialist_definition(role):
     return agent
 
 
-def specialist_config(role):
+def _specialist_secrets(session):
+    values = [os.environ.get(p["credential_env"], "").strip()
+              for p in specialist_registry()["providers"].values()]
+    values.extend(key for key, _ in (session or {}).values())
+    return [key for key in values if key]
+
+
+def _specialist_key(provider, session):
+    key, _ = (session or {}).get(provider, ("", ""))
+    env = specialist_registry()["providers"][provider]["credential_env"]
+    return key or os.environ.get(env, "").strip()
+
+
+def specialist_config(role, *, session=None):
     """Resolve one route without exposing credentials or probing a service."""
     registry = specialist_registry()
     agent = specialist_definition(role)
@@ -575,13 +588,22 @@ def specialist_config(role):
         reason = "The route override is invalid. Check ITEMDEV_AGENT_ROUTES."
     provider_def = registry["providers"][provider]
     model = model or os.environ.get(provider_def["default_model_env"], "").strip()
-    if model and any(model == os.environ.get(p["credential_env"], "").strip() for p in registry["providers"].values()):
+    session_key, session_model = (session or {}).get(provider, ("", ""))
+    if not model and session_key:
+        model = session_model
+    if model and (model.lower().startswith("sk-") or any(key in model for key in _specialist_secrets(session))):
         reason = "The configured model identifier is invalid."
         model = ""
-    if not reason and not os.environ.get(provider_def["credential_env"], "").strip():
-        reason = f"Set {provider_def['credential_env']} on the server."
+    credential = _specialist_key(provider, session)
+    if not reason and not credential:
+        reason = f"Enter a {provider_def['display_name']} API key in the sidebar or set {provider_def['credential_env']} on the server."
+    if not reason and (not credential.isascii() or not credential.isprintable() or " " in credential):
+        reason = "Check the API key for invalid characters."
+    if not reason and session_key.startswith("sk-") and (session_key.startswith("sk-ant-") != (provider == "anthropic")):
+        reason = "Check that the key belongs to the selected provider."
     if not reason and not model:
-        reason = f"Set {provider_def['default_model_env']} or a route model."
+        reason = ("Enter the specialist model ID in the sidebar." if session_key else
+                  f"Set {provider_def['default_model_env']} or a route model.")
     if not reason and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}", model):
         reason = "The configured model identifier is invalid."
         model = ""
@@ -667,10 +689,10 @@ def _specialist_text(response, provider):
     return "".join(b["text"] for b in blocks if b["type"] == text_kind)
 
 
-def dispatch_specialist(role, request, enabled, *, approved_route):
+def dispatch_specialist(role, request, enabled, *, approved_route, session=None):
     """Send exactly one bounded, stateless request on the writer-confirmed route."""
     _require_enabled(enabled)
-    route = specialist_config(role)
+    route = specialist_config(role, session=session)
     if not route["configured"]:
         raise AdapterError(route["reason"])
     if (route["provider"], route["model"]) != tuple(approved_route):
@@ -686,11 +708,10 @@ def dispatch_specialist(role, request, enabled, *, approved_route):
     if len(data.encode("utf-8")) > MAX_CONTEXT_BYTES:
         raise AdapterError("The specialist input is too large. Select fewer excerpts or a smaller case.")
     provider = route["provider"]
-    provider_def = specialist_registry()["providers"][provider]
-    credential = os.environ.get(provider_def["credential_env"], "").strip()
+    credential = _specialist_key(provider, session)
     if not credential:
         raise AdapterError("The specialist credential is unavailable.")
-    credentials = [os.environ.get(p["credential_env"], "").strip() for p in specialist_registry()["providers"].values()]
+    credentials = _specialist_secrets(session)
     if any(key and key in data for key in credentials):
         raise AdapterError("Remove credential material from the specialist input.")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}

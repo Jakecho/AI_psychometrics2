@@ -134,8 +134,11 @@ import json
 import uuid
 import os
 import sqlite3
+import re
+import urllib.error
+import urllib.request
 from datetime import datetime
-from typing import List, Dict, Any, Optional, Protocol, Literal
+from typing import List, Dict, Any, Optional, Protocol, Literal, Union
 import io
 from pydantic import BaseModel, Field
 import numpy as np
@@ -206,9 +209,59 @@ class LLMProvider(Protocol):
     ) -> BaseModel:
         ...
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class ClaudeProvider:
+    """Use Claude Messages directly. No OpenAI client or remote embeddings."""
+    name = "Anthropic"
+
+    def __init__(self, api_key):
+        self._key = api_key
+
+    def generate_json(self, prompt, model, system="Return the requested JSON object."):
+        if not model.startswith("claude-"):
+            raise ValueError("Select a Claude model.")
+        payload = {
+            "model": model, "max_tokens": 8192,
+            "system": system + " Respond with only one valid JSON object, without Markdown.",
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        req = urllib.request.Request(
+            "https://api.anthropic.com/v1/messages",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"x-api-key": self._key, "anthropic-version": "2023-06-01",
+                     "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.build_opener(_NoRedirect).open(req, timeout=120) as response:
+                data = json.loads(response.read(4_000_000))
+            if data.get("stop_reason") != "end_turn":
+                raise ValueError
+            raw = "".join(b["text"] for b in data["content"] if b.get("type") == "text").strip()
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
+            result = json.loads(raw)
+            if not isinstance(result, dict):
+                raise ValueError
+            return result
+        except urllib.error.HTTPError as exc:
+            raise ValueError(f"Claude request failed (HTTP {exc.code}). Check key, model and quota.") from None
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            raise ValueError("Claude did not return a complete JSON response.") from None
+
+    def generate_structured(self, *, system_prompt, user_input, schema, model,
+                            temperature=1.0, request_id=None, agent_type="Unknown"):
+        system = system_prompt + "\nRequired JSON schema: " + json.dumps(schema.model_json_schema())
+        return schema.model_validate(self.generate_json(user_input, model, system))
+
+
 class OpenAIProvider:
+    name = "OpenAI"
+
     def __init__(self, api_key: str):
-        self.client = OpenAI(api_key=api_key)
+        self.client = OpenAI(api_key=api_key, base_url="https://api.openai.com/v1")
 
     def generate_structured(
         self,
@@ -338,8 +391,8 @@ def get_embedding(client: OpenAI, text: str, model="text-embedding-3-small") -> 
     try:
         response = client.embeddings.create(input=[text.replace('\n', ' ')], model=model)
         return response.data[0].embedding
-    except Exception as e:
-        st.error(f"Embedding error: {e}")
+    except Exception:
+        st.error("Embedding error. Check the selected model, credentials and input, then retry.")
         return []
 
 def retrieve_context(client: OpenAI, query: str, vector_index: List[Dict], top_k=3, threshold=0.1) -> str:
@@ -456,8 +509,8 @@ Extract the exact cognitive operations required, reasoning steps, domain concept
             model=model,
             temperature=temperature
         )
-    except Exception as e:
-        st.error(f"Encoder Agent Error: {e}")
+    except Exception:
+        st.error("Encoder Agent Error. Check the selected model, credentials and input, then retry.")
         return None
 
 def run_decoder_agent(provider: LLMProvider, encoder_output: EncoderOutput, original_item: str, model: str, temperature: float = 1.0) -> Optional[DecoderOutput]:
@@ -485,8 +538,8 @@ Evaluate the item. Provide a surface match score, cognitive match score, and tas
             model=model,
             temperature=temperature
         )
-    except Exception as e:
-        st.error(f"Decoder Agent Error: {e}")
+    except Exception:
+        st.error("Decoder Agent Error. Check the selected model, credentials and input, then retry.")
         return None
 
 def run_rationale_agent(provider: LLMProvider, encoder_output: EncoderOutput, item_text: str, sources: str, model: str, temperature: float = 1.0) -> Optional[RationaleOutput]:
@@ -520,8 +573,8 @@ Generate three rationales:
             model=model,
             temperature=temperature
         )
-    except Exception as e:
-        st.error(f"Rationale Agent Error: {e}")
+    except Exception:
+        st.error("Rationale Agent Error. Check the selected model, credentials and input, then retry.")
         return None
 
 def run_distractor_agent(
@@ -563,8 +616,8 @@ TASK:
             model=model,
             temperature=temperature
         )
-    except Exception as e:
-        st.error(f"Distractor Agent Error: {e}")
+    except Exception:
+        st.error("Distractor Agent Error. Check the selected model, credentials and input, then retry.")
         return None
 
 # ============================================================
@@ -588,8 +641,21 @@ def _build_api_kwargs(model: str, messages: list, temperature: float, response_f
         pass
     return kwargs
 
+def _generate_json(client, prompt, model, temperature):
+    if isinstance(client, ClaudeProvider):
+        result = client.generate_json(prompt, model)
+    else:
+        response = client.chat.completions.create(
+            **_build_api_kwargs(model, [{"role": "user", "content": prompt}], temperature, {"type": "json_object"})
+        )
+        result = json.loads(response.choices[0].message.content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected a JSON object.")
+    return result
+
+
 def generate_stem_with_reasoning(
-    client: OpenAI,
+    client: Union[OpenAI, ClaudeProvider],
     domain: str,
     subtopic: str,
     cognitive_level: str,
@@ -599,7 +665,7 @@ def generate_stem_with_reasoning(
     temperature: float = 0.7
 ) -> Dict[str, Any]:
     """Generate clinical stem with D&R reasoning"""
-    if client.api_key.startswith("sk-dummy"):
+    if not isinstance(client, ClaudeProvider) and client.api_key.startswith("sk-dummy"):
         return {
             "stem": f"A patient presents with {subtopic}. What is the next best step?",
             "deconstruct_reasoning": {
@@ -649,16 +715,16 @@ Output as JSON:
 }}
 """
     try:
-        response = client.chat.completions.create(
-            **_build_api_kwargs(model, [{"role": "user", "content": prompt}], temperature, {"type": "json_object"})
-        )
-        return json.loads(response.choices[0].message.content)
-    except Exception as e:
-        st.error(f"Error generating stem: {e}")
+        result = _generate_json(client, prompt, model, temperature)
+        if not isinstance(result.get("stem"), str) or not isinstance(result.get("deconstruct_reasoning"), dict):
+            raise ValueError("Incomplete response.")
+        return result
+    except Exception:
+        st.error("Error generating stem. Check the selected model, credentials and input, then retry.")
         return None
 
 def generate_question_with_reasoning(
-    client: OpenAI,
+    client: Union[OpenAI, ClaudeProvider],
     stem: str,
     cognitive_level: str,
     source_context: str = "",
@@ -701,16 +767,16 @@ Output as JSON:
 """
     
     try:
-        response = client.chat.completions.create(
-            **_build_api_kwargs(model, [{"role": "user", "content": prompt}], temperature, {"type": "json_object"})
-        )
-        return json.loads(response.choices[0].message.content)
-    except Exception as e:
-        st.error(f"Error generating question: {e}")
+        result = _generate_json(client, prompt, model, temperature)
+        if not isinstance(result.get("question"), str) or not isinstance(result.get("reconstruct_reasoning"), dict):
+            raise ValueError("Incomplete response.")
+        return result
+    except Exception:
+        st.error("Error generating question. Check the selected model, credentials and input, then retry.")
         return None
 
 def generate_options_with_reasoning(
-    client: OpenAI,
+    client: Union[OpenAI, ClaudeProvider],
     stem: str,
     question: str,
     num_options: int = 11,
@@ -769,12 +835,9 @@ Output as JSON:
 """
     
     try:
-        response = client.chat.completions.create(
-            **_build_api_kwargs(model, [{"role": "user", "content": prompt}], temperature, {"type": "json_object"})
-        )
-        return json.loads(response.choices[0].message.content)
-    except Exception as e:
-        st.error(f"Error generating options: {e}")
+        return _generate_json(client, prompt, model, temperature)
+    except Exception:
+        st.error("Error generating options. Check the selected model, credentials and input, then retry.")
         return None
 
 def regenerate_single_option(
@@ -812,12 +875,12 @@ Create a NEW option that:
             model=model,
             temperature=temperature
         )
-    except Exception as e:
-        st.error(f"Error regenerating option: {e}")
+    except Exception:
+        st.error("Error regenerating option. Check the selected model, credentials and input, then retry.")
         return None
 
 def validate_component(
-    client: OpenAI,
+    client: Union[OpenAI, ClaudeProvider],
     component_type: str,
     component_text: str,
     source_context: str = "",
@@ -875,12 +938,9 @@ Output as JSON:
 """
     
     try:
-        response = client.chat.completions.create(
-            **_build_api_kwargs(model, [{"role": "user", "content": prompt}], temperature, {"type": "json_object"})
-        )
-        return json.loads(response.choices[0].message.content)
-    except Exception as e:
-        st.error(f"Error validating component: {e}")
+        return _generate_json(client, prompt, model, temperature)
+    except Exception:
+        st.error("Error validating component. Check the selected model, credentials and input, then retry.")
         return None
 
 # ============================================================
@@ -913,6 +973,41 @@ def process_uploaded_file(file) -> str:
 # ============================================================
 # Streamlit App
 # ============================================================
+
+def _clear_keys():
+    for name in ("toolkit_openai_key", "toolkit_claude_key"):
+        st.session_state[name] = ""
+
+
+def _source_context(client, query):
+    sources = st.session_state.source_materials
+    if not sources:
+        return ""
+    if isinstance(client, ClaudeProvider):
+        # Keep retrieval local even if the session also has an OpenAI key.
+        terms = set(re.findall(r"\w{3,}", query.lower()))
+        ranked = []
+        for source in sources:
+            text = source["content"]
+            for chunk in chunk_text(text) or [text]:
+                score = len(terms.intersection(re.findall(r"\w{3,}", chunk.lower())))
+                if score:
+                    ranked.append((score, source["name"], chunk))
+        ranked.sort(key=lambda row: -row[0])
+        return "\n---\n".join(f"SOURCE: {name}\n{text}" for _, name, text in ranked[:5])
+    if st.session_state.vector_index:
+        return retrieve_context(client, query, st.session_state.vector_index, top_k=5)
+    return "\n---\n".join(f"SOURCE: {s['name']}\n{s['content']}" for s in sources)
+
+
+def _index_source(client, text, name):
+    if isinstance(client, ClaudeProvider):
+        return
+    for chunk in chunk_text(text):
+        vector = get_embedding(client, chunk)
+        if vector:
+            st.session_state.vector_index.append({"source": name, "text": chunk, "embedding": vector})
+
 
 def main():
     st.set_page_config(
@@ -950,53 +1045,60 @@ def main():
     with st.sidebar:
         st.header("⚙️ Configuration")
         
-        api_key = st.text_input(
-            "OpenAI API Key",
-            type="password",
-            value=os.getenv("OPENAI_API_KEY", ""),
-            help="Enter your OpenAI API key"
-        )
-        
-        if not api_key:
-            st.warning("⚠️ Please enter your OpenAI API key")
-            st.stop()
-        
+        openai_key = st.text_input("OpenAI API Key", type="password", key="toolkit_openai_key",
+                                   autocomplete="off", help="For OpenAI models only.").strip()
+        claude_key = st.text_input("Claude API Key", type="password", key="toolkit_claude_key",
+                                   autocomplete="off", help="For Anthropic models only.").strip()
+        st.button("Clear session keys", key="toolkit_clear_keys", on_click=_clear_keys)
+        st.caption("Keys go to the app server for this session. Use a trusted host.")
         st.divider()
-        
         st.subheader("Model Settings")
-        model = st.selectbox("Model", [
+        selected = st.radio("Active provider", ["OpenAI", "Claude"], horizontal=True,
+                            key="toolkit_provider")
+        openai_model = st.selectbox("OpenAI model", [
             "gpt-5", "gpt-5-mini", "gpt-5.2", "gpt-5.3-chat-latest",
             "o3", "o3-mini", "o4-mini"
-        ], index=0)
-        
-        # GPT-5 and o-series models don't support custom temperature (fixed at 1.0)
-        # GPT-5 uses reasoning.effort instead; o-series uses internal reasoning
+        ], key="toolkit_openai_model")
+        claude_model = st.selectbox("Claude model", [
+            "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-4-6",
+        ], key="toolkit_claude_model")
+        use_claude = selected == "Claude"
+        model = claude_model if use_claude else openai_model
         temperature = 1.0
-        st.caption("🔒 Temperature fixed at 1.0 (all current models)")
-        
+        st.session_state["_reasoning_effort"] = None
         if model.startswith("gpt-5"):
-            reasoning_effort = st.select_slider(
-                "Reasoning Effort",
-                options=["low", "medium", "high"],
-                value="medium",
-                help="Controls how much internal reasoning the model uses"
-            )
-            st.session_state["_reasoning_effort"] = reasoning_effort
+            st.session_state["_reasoning_effort"] = st.select_slider(
+                "Reasoning Effort", options=["low", "medium", "high"], value="medium")
+        st.caption(f"Active model · {model}. Availability depends on your API account.")
+        if use_claude:
+            st.caption("Claude uses local keyword search. Only matched source excerpts accompany the task.")
         else:
-            st.session_state["_reasoning_effort"] = None
-            st.info("ℹ️ o-series models manage reasoning internally")
-    
+            st.caption("Adding sources sends their text to OpenAI for embeddings.")
+        # Separate each provider's references without discarding work on a switch.
+        library = st.session_state.setdefault("toolkit_sources_by_provider", {})
+        materials, vectors = library.setdefault(selected, ([], []))
+        st.session_state.source_materials = materials
+        st.session_state.vector_index = vectors
+        key = (claude_key or os.getenv("ANTHROPIC_API_KEY", "")) if use_claude else (
+            openai_key or os.getenv("OPENAI_API_KEY", ""))
+        key = key.strip()
+        if not key:
+            st.info(f"Enter your {selected} API key or select the other provider.")
+            st.stop()
+        if (not key.isascii() or not key.isprintable() or " " in key or
+                (key.startswith("sk-") and key.startswith("sk-ant-") != use_claude)):
+            st.warning(f"Check the key entered for {selected}.")
+            st.stop()
+        provider = ClaudeProvider(key) if use_claude else OpenAIProvider(key)
+        client = provider if use_claude else provider.client
+
     # Initialize session state
-    if 'source_materials' not in st.session_state:
-        st.session_state.source_materials = []
     if 'item_data' not in st.session_state:
         st.session_state.item_data = None
     if 'finalized_items' not in st.session_state:
         st.session_state.finalized_items = []
     if 'validations' not in st.session_state:
         st.session_state.validations = {}
-    if 'vector_index' not in st.session_state:
-        st.session_state.vector_index = []
     
     # Create tabs
     tab1, tab2, tab3, tab4, tab5 = st.tabs([
@@ -1035,19 +1137,8 @@ def main():
                             'content': content, # Keep full text
                             'timestamp': datetime.now().isoformat()
                         })
-                        # Extract chunks and embed
-                        client = OpenAI(api_key=api_key)
-                        with st.spinner(f"Processing and embedding {file.name}..."):
-                            chunks = chunk_text(content)
-                            for c in chunks:
-                                emb = get_embedding(client, c)
-                                if emb:
-                                    st.session_state.vector_index.append({
-                                        'text': c,
-                                        'embedding': emb,
-                                        'source': file.name
-                                    })
-                    st.success(f"Added and vectorized {len(uploaded_files)} file(s)")
+                        _index_source(client, content, file.name)
+                    st.success(f"Added {len(uploaded_files)} file(s)")
                     st.rerun()
         
         with col2:
@@ -1068,19 +1159,8 @@ def main():
                         'content': pasted_text,  # Keep full text
                         'timestamp': datetime.now().isoformat()
                     })
-                    # Extract chunks and embed
-                    client = OpenAI(api_key=api_key)
-                    with st.spinner(f"Processing and embedding '{source_name}'..."):
-                        chunks = chunk_text(pasted_text)
-                        for c in chunks:
-                            emb = get_embedding(client, c)
-                            if emb:
-                                st.session_state.vector_index.append({
-                                    'text': c,
-                                    'embedding': emb,
-                                    'source': source_name
-                                })
-                    st.success("Source added and vectorized!")
+                    _index_source(client, pasted_text, source_name)
+                    st.success("Source added.")
                     st.rerun()
         
         # Display sources
@@ -1093,6 +1173,9 @@ def main():
                     st.text(source['content'][:500] + "..." if len(source['content']) > 500 else source['content'])
                     if st.button(f"🗑️ Remove", key=f"remove_{i}"):
                         st.session_state.source_materials.pop(i)
+                        st.session_state.vector_index[:] = [
+                            entry for entry in st.session_state.vector_index if entry["source"] != source["name"]
+                        ]
                         st.rerun()
         else:
             st.info("No sources loaded. Items will be validated against LLM's general knowledge only.")
@@ -1104,7 +1187,6 @@ def main():
         st.header("🔍 Mode B: Item Decomposition")
         st.markdown("Deconstruct an existing item into its deep features, cognitive model, and validate it.")
         
-        provider = OpenAIProvider(api_key=api_key)
         
         col1, col2 = st.columns([1, 1])
         with col1:
@@ -1121,14 +1203,7 @@ def main():
             if not dec_item_text.strip():
                 st.warning("Please paste an item to decompose.")
             else:
-                if st.session_state.vector_index:
-                    with st.spinner("Retrieving relevant context from sources..."):
-                        combined_sources = retrieve_context(provider.client, dec_item_text, st.session_state.vector_index, top_k=5)
-                        if not combined_sources:
-                            st.info("No highly relevant source material found for this query.")
-                else:
-                    combined_sources = "\n\n---\n\n".join([f"SOURCE: {s['name']}\n{s['content']}" for s in st.session_state.source_materials]) if st.session_state.source_materials else ""
-                
+                combined_sources = _source_context(client, dec_item_text)
                 with st.spinner("Step 1: Running Encoder Agent..."):
                     encoder_out = run_encoder_agent(provider, dec_item_text, dec_domain, dec_cog_level, model, temperature)
                 
@@ -1165,7 +1240,7 @@ def main():
                             c.execute("INSERT INTO items (id, request_id, stem, status) VALUES (?, ?, ?, ?)",
                                       (item_id, req_id, dec_item_text, "DECOMPOSED"))
                             c.execute("INSERT INTO agent_runs (id, request_id, agent_type, model_provider, model_name) VALUES (?, ?, ?, ?, ?)",
-                                      (str(uuid.uuid4()), req_id, "Pipeline_Mode_B", "OpenAI", model))
+                                      (str(uuid.uuid4()), req_id, "Pipeline_Mode_B", provider.name, model))
                             conn.commit()
                             conn.close()
                         except Exception as e:
@@ -1175,17 +1250,9 @@ def main():
     # TAB 3: Mode A/C - Item Generation
     # ============================================================
     with tab3:
-        client = OpenAI(api_key=api_key)
-        provider = OpenAIProvider(api_key=api_key)
-        
         def get_current_context(query: str) -> str:
-            if st.session_state.vector_index:
-                return retrieve_context(client, query, st.session_state.vector_index, top_k=5)
-            # Fallback
-            if st.session_state.source_materials:
-                return "\n\n---\n\n".join([f"SOURCE: {s['name']}\n{s['content']}" for s in st.session_state.source_materials])
-            return ""
-        
+            return _source_context(client, query)
+
         st.header("🎯 Mode A/C: Item Generation Pipeline")
         
         col1, col2 = st.columns(2)
@@ -1608,7 +1675,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
                                   (finalized['item_id'], req_id, edited_stem, edited_question, "GENERATED"))
                         # Just log a general pipeline run for Distractor agent completion
                         c.execute("INSERT INTO agent_runs (id, request_id, agent_type, model_provider, model_name) VALUES (?, ?, ?, ?, ?)",
-                                  (str(uuid.uuid4()), req_id, "Pipeline_Mode_A_C", "OpenAI", model))
+                                  (str(uuid.uuid4()), req_id, "Pipeline_Mode_A_C", provider.name, model))
                         conn.commit()
                         conn.close()
                         st.success(f"✅ Item finalized and saved to DB with {len(included_options)} options! Total: {len(st.session_state.finalized_items)}")
@@ -2157,7 +2224,7 @@ This helps the LLM understand your preferred item format and cognitive complexit
     # Footer
     st.divider()
     st.markdown("""
-    **AIG SME Toolkit - Enhanced** | Powered by OpenAI LLMs  
+    **AIG SME Toolkit - Enhanced** | OpenAI and Anthropic Claude
     *Transparent reasoning with Deconstruct & Reconstruct + Cognitive Misconception Mapping (CMM)*
     """)
 

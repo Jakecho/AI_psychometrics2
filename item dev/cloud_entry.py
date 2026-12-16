@@ -1,7 +1,7 @@
 """Streamlit Community Cloud entrypoint with per-session draft storage.
 
-Deploy this file, rather than app.py, for a shared hosted instance. Provider
-configuration comes only from allowlisted Streamlit deployment secrets. The
+Deploy this file, rather than app.py, for a shared hosted instance. Server defaults
+come from allowlisted secrets. Specialist key overrides stay in each session. The
 standalone app.py entrypoint retains its existing local workspace behavior.
 """
 from __future__ import annotations

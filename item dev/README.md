@@ -46,7 +46,7 @@ In the [Community Cloud workspace](https://share.streamlit.io), choose **Create 
 
 The cloud entrypoint uses isolated, session-only draft storage. It does not persist all visitors' work to a shared `data/library.json` file. Export authored cases before a browser reload, session disconnect, app restart, or redeployment; hosted storage is not a durable database. Reimport an exported case to continue later. Local `app.py` retains the durable JSON library described below.
 
-AI remains optional. To enable it on the hosted app, add the supported `ITEMDEV_AI_*` and optional `ITEMDEV_TRANSCRIBE_*` settings as top-level entries in Streamlit's **Secrets** field, using the variables documented below. `cloud_entry.py` maps only its supported allowlist into the server environment. Leave them unset to use manual mode. Store actual credentials only in app settings, never in GitHub. See [Community Cloud secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
+AI remains optional. To enable it on the hosted app, add the supported `ITEMDEV_AI_*` and optional `ITEMDEV_TRANSCRIBE_*` settings as top-level entries in Streamlit's **Secrets** field, using the variables documented below. `cloud_entry.py` maps only its supported allowlist into the server environment. Leave them unset to use manual mode. Server credentials belong in deployment secrets. Writers can also enter their own specialist keys as described below. See [Community Cloud secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
 
 A cloud server cannot reach an Ollama service running only on your personal computer's loopback address. For hosted AI, configure a service reachable from the deployment environment; configuring its URL does not verify connectivity or model quality.
 
@@ -79,7 +79,7 @@ Multiple-selection items require an explicit scoring policy and complete keyed s
 
 Manual authoring does not need an AI model, API key, or network connection. Static reasoning, appraisal, and misconception guides remain available with AI assistance off. AI and voice requests occur only after the writer enables assistance and explicitly requests an operation. Turning AI off does not erase accepted content or its provenance.
 
-Optional assistance is configured on the server through environment variables. Do not put credentials into the app's draft fields, exported cases, source files, or committed configuration. The app does not probe an AI service automatically.
+The general assistant and recorded transcription use server environment variables. Do not put credentials into the app's draft fields, exported cases, source files, or committed configuration. The app does not probe an AI service automatically.
 
 | Variable | Purpose |
 | --- | --- |
@@ -170,6 +170,14 @@ Open **Cognitive model → Family Medicine decision workflow** for the selected 
 4. Record a blinded solve before comparing it with the approved key. Run cueing separately for unfolding sequences or record a human cueing decision. Record the human clinical decision and resolve material disagreements before pilot or release.
 5. Review rationale proposals and retain the full JSON or author Markdown with the scenario, sources, option IDs, and revision history. A linked variant includes the source case, item, and scenario IDs.
 
+### Specialist API keys
+
+In the sidebar, open **Specialist API keys**. Enter an OpenAI (ChatGPT) key, an Anthropic (Claude) key, or both. Enter keys only on a trusted host. The app sends them to the Streamlit server for the current session. Password fields always start blank. Each supplied key overrides only its provider’s server credential. Clearing a field restores that provider’s server default, if configured. Use **Clear session keys** before leaving a shared device.
+
+If there is no server default model, the corresponding model ID field appears after key entry. Role-specific settings take priority, followed by server defaults and then the session model. The app never uses a session model with a server key. The general assistant, embeddings and transcription do not use the specialist keys. Only enable server credentials on deployments where all authorized visitors may use them.
+
+Turn on **AI assistance**, open **Family Medicine specialists**, confirm the destination and approve the projected context before running a specialist. Changing a session credential resets approval. No API call is made by entering a key.
+
 The optional **Family Medicine specialists** panel shows the effective route and the projected request. Each button invocation sends one request. The versioned registry and its implementation specification are in [item dev 2](../item%20dev%202/). Each run records the registry version. After editing the registry's prompts, schemas, routing or request projection, bump its `version` and record the new fingerprint in `test_registry_version.py`. General AI assistance and recorded transcription retain their own settings.
 
 | Local environment or hosted Streamlit Secrets | Purpose |
@@ -178,7 +186,7 @@ The optional **Family Medicine specialists** panel shows the effective route and
 | `ANTHROPIC_API_KEY` and `ITEMDEV_ANTHROPIC_MODEL` | Default credential and model for Anthropic Messages |
 | `ITEMDEV_AGENT_ROUTES` | Optional JSON mapping of role IDs to a provider and optional model override |
 
-For example, `{"rationale_writing":{"provider":"anthropic"}}` uses the Anthropic model setting for that role. Deployments need approved model IDs and server-side credentials for the roles they intend to use. Limit authoring access to trusted writers and reviewers through the hosting environment. The app records the entered reviewer identity and decision at the content revision.
+For example, `{"rationale_writing":{"provider":"anthropic"}}` uses the Anthropic model setting for that role. Each role needs an approved model ID and a matching session or server credential. Limit authoring access to trusted writers and reviewers through the hosting environment. The app records the entered reviewer identity and decision at the content revision.
 
 ### Feature space and distractor space
 

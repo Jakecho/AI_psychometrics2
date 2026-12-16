@@ -11,6 +11,7 @@ import storage
 from ai_adapter import get_config
 from ui_editor import refresh_widgets, render_editor
 from ui_assistant import render_assistant
+from ui_specialist_keys import render_specialist_keys
 
 st.set_page_config(page_title='Item Studio · Family medicine', page_icon='◈', layout='wide', initial_sidebar_state='auto')
 st.markdown('''<style>
@@ -111,6 +112,7 @@ with st.sidebar:
     st.caption('Family medicine · ' + ('cloud session' if storage.hosted_mode() else 'local workspace'))
     st.divider()
     ai_enabled = st.toggle('AI assistance', value=False, key='itemdev_ai_enabled', help='Optional. All manual authoring, guidance, and structural validation work with AI off.')
+    render_specialist_keys()
     if ai_enabled:
         config = get_config()
         st.caption('General assistant configured · connection not yet verified' if config['configured'] else 'General assistant unconfigured · specialist routes are configured separately')

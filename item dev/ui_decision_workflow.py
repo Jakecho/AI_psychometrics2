@@ -12,6 +12,7 @@ import storage
 from ai_adapter import AdapterError, dispatch_specialist, specialist_config, specialist_registry
 from ui_authoring_spaces import render_authoring_spaces
 from ui_semantic_retrieval import render_retrieval
+from ui_specialist_keys import session_settings
 
 
 TASK_FIELDS = {
@@ -263,7 +264,8 @@ def render_specialists(case, item, enabled, commit):
         if role == "item_validation":
             passes = ["solve", "compare"] + (["cueing"] if case["mode"] == "unfolding" else [])
             pass_type = st.selectbox("Review pass", passes, key=prefix + "pass")
-        route = specialist_config(role)
+        settings = session_settings()
+        route = specialist_config(role, session=settings)
         st.caption(f"{route['name']} · {route['model'] or 'Model unset'} · registry {registry['version']}")
         if not route["configured"]:
             st.info(route["reason"])
@@ -293,7 +295,10 @@ def render_specialists(case, item, enabled, commit):
                 return
             try:
                 with st.spinner("Waiting for the selected specialist…"):
-                    response = dispatch_specialist(role, request, enabled, approved_route=(route["provider"], route["model"]))
+                    response = dispatch_specialist(
+                        role, request, enabled, approved_route=(route["provider"], route["model"]),
+                        session=settings,
+                    )
             except AdapterError as exc:
                 error = str(exc)
             if not st.session_state.get("itemdev_ai_enabled", enabled):
