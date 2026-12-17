@@ -78,10 +78,23 @@ def test_defect_metrics_use_external_labels_and_count_exclusions(environment):
     assert "prediction" not in audit.template(rows)
     labels = ["error", "supported", "supported", "error", "supported", "uncertain", ""]
     scored, missing, uncertain, _ = audit.compare_labels(rows, reference(rows, labels))
-    assert (missing, uncertain) == (1, 1)
+    assert (missing, uncertain) == ({"supported": 1}, 1)
     assert [r["result"] for r in scored] == ["TP", "FP", "TN", "FN"]
     assert [r[3] for r in audit.metrics(scored)] == [.5]*4
     assert list(audit.metrics(scored))[0][-1] == pytest.approx((.15004,.84996), abs=.0001)
+
+
+def test_defect_coverage_includes_incomplete_reviews():
+    rows = [dict(case_id=f"c{i}", item_id=f"i{i}", version="1", snapshot="current",
+                 excluded=set(), route="mock", prediction=p)
+            for i, p in enumerate([True, True, None, None])]
+    scored, pending, uncertain, stale = audit.compare_labels(
+        rows, reference(rows, ["error", "error", "error", "supported"])
+    )
+    assert (pending, uncertain, stale) == ({"error": 1, "supported": 1}, 0, 0)
+    assert next(m for m in audit.metrics(scored) if m[0] == "Recall")[1:4] == (2, 2, 1)
+    assert audit.defect_coverage(scored, pending) == (2, 2, 3)
+    assert audit.defect_coverage([], pending) == (0, 0, 1)
 
 
 def test_distinct_denominators_and_shared_case_intervals():
@@ -107,7 +120,7 @@ def test_outdated_rows_are_skipped_and_counted(environment):
     for old in (raw.replace(rows[0]["snapshot"].encode(), b"old"),
                 raw.replace(f',{rows[0]["version"]},'.encode(), b",0,")):
         scored, missing, uncertain, stale = audit.compare_labels(rows, old)
-        assert (scored, missing, uncertain, stale) == ([], 0, 0, 1)
+        assert (scored, missing, uncertain, stale) == ([], {}, 0, 1)
     assert audit.compare_labels(rows, raw)[3] == 0
 
 
@@ -140,12 +153,17 @@ def test_independent_labels_upload_and_display(environment):
     case = pair(True)
     app = AppTest.from_file(str(Path(__file__).with_name("app.py")), default_timeout=35).run()
     rows = list(audit.candidates(app.session_state["itemdev_cases"].values()))
-    raw = reference(rows, ["error" if r["case_id"] == case["id"] else "" for r in rows])
+    incomplete_id = next(r["item_id"] for r in rows if r["prediction"] is None)
+    raw = reference(rows, [
+        "error" if r["case_id"] == case["id"] or r["item_id"] == incomplete_id else "" for r in rows
+    ])
     app.file_uploader(key="validation_reference_csv").upload("review.csv", raw, "text/csv").run()
     assert not app.exception
     next(c for c in app.checkbox if c.label.startswith("The reference labels")).check().run()
     assert not app.exception
     assert any("Detected errors 1" in m.value for m in app.markdown)
+    assert any("Confirmed defects flagged: 1/2 (50.0%)" in m.value for m in app.markdown)
+    assert any("confirmed defects 1" in m.value for m in app.markdown)
     assert any("Precision" in df.value.to_string() for df in app.dataframe)
 
 

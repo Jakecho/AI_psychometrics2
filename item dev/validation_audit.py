@@ -59,7 +59,8 @@ def compare_labels(rows, raw):
         raise ValueError("Use the unmodified template headings.")
     known = {key[:2] for key in index}
     seen, results = set(), []
-    pending = uncertain = stale = 0
+    pending = Counter()
+    uncertain = stale = 0
     for line, label in enumerate(reader, 2):
         if None in label or None in label.values():
             raise ValueError(f"Row {line} has missing or extra columns.")
@@ -87,13 +88,20 @@ def compare_labels(rows, raw):
             uncertain += 1
             continue
         if row["prediction"] is None:
-            pending += 1
+            pending[ref] += 1
             continue
         predicted = row["prediction"]
         category = ("T" if predicted == (ref == "error") else "F") + ("P" if predicted else "N")
         results.append({"case_id": key[0], "item_id": key[1], "version": key[2],
                         "route": row["route"], "result": category})
     return results, pending, uncertain, stale
+
+
+def defect_coverage(results, pending):
+    """Return flagged, reviewed and all expert-confirmed defects across routes."""
+    counts = Counter(row["result"] for row in results)
+    reviewed = counts["TP"] + counts["FN"]
+    return counts["TP"], reviewed, reviewed + pending["error"]
 
 
 def metrics(results):
@@ -124,6 +132,7 @@ def render(cases):
         st.write(f"Current blinded solve and comparison pairs · {complete} of {len(rows)} items")
         st.write("A flag means a key disagreement, unresolved comparison or material review finding. "
                  "A missing, failed or outdated pair is unscored. Only the latest pair per item counts.")
+        st.caption("Recall uses completed reviews. Defect coverage includes confirmed defects without a result.")
         st.markdown("**Independent reference review**")
         st.write("Use a representative held-out set. Have independent clinicians review each version against "
                  "current guidance before seeing AI findings. Adjudicate disagreements. In the template, enter "
@@ -151,8 +160,15 @@ def render(cases):
             st.error(str(exc))
             return
         n = len(results)
-        st.write(f"Scored {n} of {len(rows)} · Missing model result {pending} · Uncertain reference {uncertain} · "
-                 f"Unlabeled {len(rows)-n-pending-uncertain}")
+        incomplete = sum(pending.values())
+        st.write(f"Scored {n} of {len(rows)} · Missing model result {incomplete} · Uncertain reference {uncertain} · "
+                 f"Unlabeled {len(rows)-n-incomplete-uncertain}")
+        st.write(f"Missing model results by expert label: "
+                 f"confirmed defects {pending['error']} · supported items {pending['supported']}.")
+        flagged, reviewed, all_defects = defect_coverage(results, pending)
+        if all_defects:
+            st.write(f"Confirmed defects flagged: {flagged}/{all_defects} ({flagged/all_defects:.1%}) across all routes, "
+                     f"including defects with no model result. Completed defect reviews: {reviewed}/{all_defects}.")
         if stale:
             st.warning(f"Skipped {stale} outdated row{'s' if stale != 1 else ''}: the item changed after the "
                        "template was downloaded. Download a new template and relabel those items.")
@@ -160,7 +176,7 @@ def render(cases):
             st.warning("No scorable pairs. No accuracy estimate is available.")
             return
         st.caption("Precision measures confirmed defects among flags. Recall measures detected defects among "
-                   "all confirmed defects. N/A means no denominator. Wilson 95% intervals assume independent "
+                   "confirmed defects with a completed review. N/A means no denominator. Wilson 95% intervals assume independent "
                    "cases and are omitted for repeated cases. Review missing results for selection bias.")
         for route in sorted({r["route"] for r in results}):
             subset = [r for r in results if r["route"] == route]
