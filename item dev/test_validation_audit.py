@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+import core
 import validation_audit as audit
 import specialist_workflow as sw
 import storage
@@ -140,7 +141,60 @@ def test_studio_panel_and_source_attestation(environment):
     assert any("clinical source check" in msg.value for msg in app.error)
     app.checkbox(key=cid+"::review_evidence_confirm").check()
     decision()
+    assert any("item sign-offs" in msg.value for msg in app.error)
+    assert not app.session_state["itemdev_cases"][cid]["reviews"]
+    storage.save_case(sign_off(app.session_state["itemdev_cases"][cid]))
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py")), default_timeout=35).run()
+    app.checkbox(key=cid+"::review_evidence_confirm").check()
+    decision()
     assert app.session_state["itemdev_cases"][cid]["reviews"][-1]["clinical_source_check"]
+
+
+def sign_off(case):
+    """Approve every displayed key and record a human clinical review, with no decision model."""
+    for item in case["items"]:
+        case = sw.approve_key(case, item["id"], "Fixture SME", "Fixture evidence")
+        case = sw.record_human_decision(case, item["id"], "Fixture SME", "Fixture evidence", "clinical_review")
+    return case
+
+
+def test_hand_written_items_need_key_and_clinical_signoff(environment):
+    case = core.new_case("standalone", example=True)
+    assert not any(i.get("decision_workflow") for i in case["items"])
+    assert all("confirm the displayed option key" in v for v in sw.release_findings(case)) and sw.release_findings(case)
+    keyed = case
+    for item in case["items"]:
+        keyed = sw.approve_key(keyed, item["id"], "Fixture SME", "Fixture evidence")
+    assert all("human clinical review" in v for v in sw.release_findings(keyed)) and sw.release_findings(keyed)
+    signed = sign_off(case)
+    assert sw.release_findings(signed) == []
+    signed["items"][0]["lead_in"] += " Revised."                       # an edit withdraws the sign-off
+    assert len(sw.release_findings(signed)) == 1
+    assert sw.release_findings(pair()) == []                            # an agreeing blinded comparison also satisfies it
+    assert sw.release_findings(pair(True))
+
+
+def test_release_requires_signoffs_and_a_second_person(environment):
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py")), default_timeout=35).run()
+    cid = app.session_state["itemdev_active"]["standalone"]
+    case = app.session_state["itemdev_cases"][cid]
+    case["author"] = "Fixture author"
+    storage.save_case(sign_off(case))
+    app = AppTest.from_file(str(Path(__file__).with_name("app.py")), default_timeout=35).run()
+    def approve(reviewer):
+        app.selectbox(key=cid+"::review_stage").select("Release decision")
+        app.text_input(key=cid+"::reviewer").set_value(reviewer)
+        app.selectbox(key=cid+"::review_decision").select("Approved for use")
+        app.selectbox(key=cid+"::review_content").select("4 · Accept")
+        app.text_area(key=cid+"::review_comments").set_value("Synthetic guideline, version 1, section 2")
+        app.checkbox(key=cid+"::review_confirm").check()
+        app.checkbox(key=cid+"::review_evidence_confirm").check()
+        next(b for b in app.button if b.label=="Record review decision").click().run()
+        assert not app.exception
+        return app.session_state["itemdev_cases"][cid]["review_status"]
+    assert approve("fixture AUTHOR ") == "Draft"
+    assert any("different person" in msg.value for msg in app.error)
+    assert approve("Second reviewer") == "Approved for use"
 
 
 def test_deleted_stage_remains_visible_but_unscored(environment):

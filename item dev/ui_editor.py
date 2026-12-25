@@ -479,6 +479,10 @@ def _review(case, commit, prefix):
     for issue in issues:
         text = f"**{issue['path']}** · {issue['message']}"
         {"error": st.error, "warning": st.warning, "review": st.info}[issue["severity"]](text)
+    unsigned = workflow.release_findings(case)
+    if unsigned:
+        st.info("Still needed before pilot or release, for every item: " + " ".join(unsigned)
+                + " Use the item's Family Medicine decision workflow panel.")
     with st.expander("Record a model or item review", expanded=True):
         with st.form(prefix + "review_form"):
             stage = st.selectbox("Review step", REVIEW_STAGES, key=prefix + "review_stage")
@@ -512,6 +516,10 @@ def _review(case, commit, prefix):
                     st.error("Complete the item and rationales, accept the content and document the clinical source check before pilot or release.")
                 elif decision == "Approved for use" and stage != "Release decision":
                     st.error("Operational approval must be explicitly recorded at the Release decision step.")
+                elif decision == "Approved for use" and (not author or reviewer.strip().casefold() == author.casefold()):
+                    st.error("Operational approval needs a named author and a different person as the reviewer.")
+                elif decision in {"Ready for pilot", "Approved for use"} and unsigned:
+                    st.error("Complete the item sign-offs before pilot or release. " + " ".join(unsigned))
                 else:
                     case.setdefault("reviews", []).append({"id": uid("review"), "stage": stage, "reviewer": reviewer.strip(), "decision": decision, "case_version": case["version"], "timestamp": timestamp(), "content": content, "logic": logic, "presentation": presentation, "clinical_source_check": verified, "comments": comments, "requires_reassessment": False, "valid": True})
                     case["review_status"] = decision

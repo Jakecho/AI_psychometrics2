@@ -124,87 +124,48 @@ Keep three forms of evidence separate:
 
 The intended workflow includes model-author review, independent model review, item/case review, pilot preparation, and a recorded release decision. AI cannot supply an independent human approval. Changing clinically meaningful content requires reassessment of affected review decisions.
 
+Before an item can be recorded as **Ready for pilot** or **Approved for use**, every item in the case needs an approved key for its current wording, plus either an agreeing blinded solve and comparison or a recorded human clinical review. This applies to hand-written items as well as modeled ones. **Approved for use** also needs a named author and a different person as the reviewer. Names are compared as entered; the app does not verify identity.
+
 Educational examples and generated variants are drafts. The app does not establish clinical correctness, operational exam validity, response independence, or certification readiness. It contains no real learner performance statistics unless actual response data have been explicitly supplied and analyzed. Related items from one vignette should retain their grouping identifiers for subsequent analysis.
 
-## Code map
+## Workflow
 
-The main paths through the app. Click a box to open its file. Minor imports are left out to keep the map readable.
+How one item goes from idea to export. Dark boxes need a named expert. Yellow dashed boxes are optional AI specialists: they run only when the writer asks, and nothing they propose enters the draft until an expert accepts it.
 
 ```mermaid
 flowchart TB
-  subgraph Start
-    launch["deploy/item_studio/streamlit_app.py<br/>cloud launcher"]
-    cloud["cloud_entry.py<br/>hosted setup"]
-    run["run.command<br/>Mac launcher"]
-    app["app.py<br/>main app"]
-  end
-  subgraph Screens
-    keys["ui_specialist_keys<br/>session API keys"]
-    assist["ui_assistant<br/>optional AI help"]
-    editor["ui_editor<br/>authoring tabs"]
-    flow["ui_decision_workflow<br/>decision model and specialists"]
-    spaces["ui_authoring_spaces<br/>features and distractors"]
-    search["ui_semantic_retrieval<br/>source search"]
-    audit["validation_audit<br/>AI review vs. expert labels"]
-  end
-  subgraph Logic["Item logic"]
-    learner["learner_view<br/>pre-response view"]
-    core["core<br/>cases, scoring, checks"]
-    decision["decision_model<br/>rules and scenarios"]
-    specialist["specialist_workflow<br/>AI handoffs and approvals"]
-    authoring["authoring_spaces<br/>feature and option review"]
-    retrieval["semantic_retrieval<br/>local search"]
-  end
-  subgraph Services["Shared services"]
-    storage["storage<br/>drafts and history"]
-    ai["ai_adapter<br/>all AI calls"]
-    registry["Agent_Prompts.json<br/>seven specialist prompts"]
-  end
-  subgraph Outside["Data and outside services"]
-    library[("data/library.json<br/>local drafts")]
-    providers["OpenAI and Anthropic<br/>specialists"]
-    general["Ollama or compatible<br/>general assistant"]
-    voice["Transcription<br/>voice notes"]
-  end
+  bank["Item pool<br/>structured"] --> evidence
+  articles["Guidelines, articles, evidence summaries<br/>unstructured"] --> evidence
+  practice["Practice summaries<br/>aggregate only, context not proof"] --> evidence
 
-  launch --> cloud --> app
-  run --> app
-  app --> keys & assist & editor & audit
-  app --> storage
-  editor --> flow & core & learner
-  assist --> ai
-  flow --> spaces & search & decision & specialist
-  spaces --> authoring
-  search --> retrieval
-  audit --> specialist
-  authoring --> specialist
-  specialist --> decision & ai
-  decision --> core
-  storage --> core
-  storage -->|saves| library
-  ai -->|reads| registry
-  ai -->|calls| providers & general & voice
+  start["1. Start a draft<br/>one of three item modes"] --> task["2. Define the task<br/>decision, setting, population"]
+  task --> evidence["3. Gather evidence"]
+  evidence --> model["4. Build the decision model<br/>features, rules, scenarios"]
+  model --> scenario["5. Confirm scenario and answer<br/>expert sign-off"]
+  scenario --> question["6. Write the question"]
+  task -->|"write by hand"| question
+  question --> options["7. Build the options"]
+  options --> key["8. Approve the key<br/>expert sign-off"]
+  key --> blind["9. Check the item blind<br/>solve, then compare,<br/>or a human clinical review"]
+  blind --> problems{"Problems?"}
+  problems -->|"yes: revise"| question
+  problems -->|"no"| rationales["10. Write the rationales"]
+  rationales --> review["11. Expert review<br/>final approval needs a second person"]
+  review --> ready{"Ready?"}
+  ready -->|"no: revise"| question
+  ready -->|"yes"| export["12. Export for pilot or use"]
 
-  click launch "https://github.com/Jakecho/AI_psychometrics2/blob/main/deploy/item_studio/streamlit_app.py"
-  click cloud "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/cloud_entry.py"
-  click run "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/run.command"
-  click app "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/app.py"
-  click keys "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_specialist_keys.py"
-  click assist "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_assistant.py"
-  click editor "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_editor.py"
-  click flow "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_decision_workflow.py"
-  click spaces "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_authoring_spaces.py"
-  click search "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_semantic_retrieval.py"
-  click audit "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/validation_audit.py"
-  click learner "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/learner_view.py"
-  click core "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/core.py"
-  click decision "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/decision_model.py"
-  click specialist "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/specialist_workflow.py"
-  click authoring "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/authoring_spaces.py"
-  click retrieval "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/semantic_retrieval.py"
-  click storage "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/storage.py"
-  click ai "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ai_adapter.py"
-  click registry "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev%202/Family_Medicine_ItemDev_Agent_Prompts.json"
+  ai1["AI: bank retrieval and<br/>evidence review"] -.-> evidence
+  ai2["AI: key-feature modeling"] -.-> model
+  ai3["AI: item drafting"] -.-> question
+  ai4["AI: distractor modeling"] -.-> options
+  ai5["AI: independent validation"] -.-> blind
+  ai6["AI: rationale writing"] -.-> rationales
+
+  classDef expert fill:#101418,stroke:#101418,color:#ffffff
+  classDef ai fill:#ffd84a,stroke:#a88400,color:#101418,stroke-dasharray:5 4
+  class scenario,key,review expert
+  class ai1,ai2,ai3,ai4,ai5,ai6 ai
 ```
 
 ## Project files
@@ -218,6 +179,11 @@ flowchart TB
 | `cloud_entry.py` | Community Cloud entrypoint with allowlisted settings and session-only draft storage |
 | `core.py` | Clinical case/item structures, constraints, scoring, validation, and export logic |
 | `ai_adapter.py` | Optional guarded AI and recorded-voice transcription requests |
+| `ui_decision_workflow.py`, `ui_authoring_spaces.py`, `ui_semantic_retrieval.py`, `ui_specialist_keys.py` | Decision model and specialist panels, feature and distractor editors, source search, and session API keys |
+| `specialist_workflow.py` | Specialist requests, expert sign-offs, and release rules |
+| `decision_model.py`, `authoring_spaces.py` | Decision rules, scenario evaluation, and option eligibility |
+| `semantic_retrieval.py` | Local search of approved bank records and clinical passages |
+| `learner_view.py`, `validation_audit.py` | Pre-response view for preview and blinded review, and validation accuracy against independent labels |
 | `MASTER_PROMPT.md` | Complete product brief and acceptance criteria |
 | `run.command` | Local launcher |
 | `.streamlit/config.toml` | Local address, port, and theme |

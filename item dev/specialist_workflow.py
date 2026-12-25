@@ -1185,6 +1185,22 @@ def review_findings(case, item):
     return list(dict.fromkeys(issues))
 
 
+def release_findings(case):
+    """Sign-offs every item needs before pilot or release, whether or not it uses a decision model."""
+    missing = []
+    for number, item in enumerate(case["items"], 1):
+        try:
+            _approved_key(case, item)
+        except ValueError:
+            missing.append(f"Item {number}: confirm the displayed option key.")
+            continue
+        try:
+            _require_resolved_review(case, item)
+        except ValueError:
+            missing.append(f"Item {number}: complete the blinded solve and comparison, or record a human clinical review.")
+    return missing
+
+
 def mark_reassessment(previous, saved, reason):
     """Retain the accepted record and flag scope changes even after manual reversions."""
     originals = {i["id"]: _state(i) for i in previous["items"]}
