@@ -126,6 +126,87 @@ The intended workflow includes model-author review, independent model review, it
 
 Educational examples and generated variants are drafts. The app does not establish clinical correctness, operational exam validity, response independence, or certification readiness. It contains no real learner performance statistics unless actual response data have been explicitly supplied and analyzed. Related items from one vignette should retain their grouping identifiers for subsequent analysis.
 
+## Code map
+
+The main paths through the app. Click a box to open its file. Minor imports are left out to keep the map readable.
+
+```mermaid
+flowchart TB
+  subgraph Start
+    launch["deploy/item_studio/streamlit_app.py<br/>cloud launcher"]
+    cloud["cloud_entry.py<br/>hosted setup"]
+    run["run.command<br/>Mac launcher"]
+    app["app.py<br/>main app"]
+  end
+  subgraph Screens
+    keys["ui_specialist_keys<br/>session API keys"]
+    assist["ui_assistant<br/>optional AI help"]
+    editor["ui_editor<br/>authoring tabs"]
+    flow["ui_decision_workflow<br/>decision model and specialists"]
+    spaces["ui_authoring_spaces<br/>features and distractors"]
+    search["ui_semantic_retrieval<br/>source search"]
+    audit["validation_audit<br/>AI review vs. expert labels"]
+  end
+  subgraph Logic["Item logic"]
+    learner["learner_view<br/>pre-response view"]
+    core["core<br/>cases, scoring, checks"]
+    decision["decision_model<br/>rules and scenarios"]
+    specialist["specialist_workflow<br/>AI handoffs and approvals"]
+    authoring["authoring_spaces<br/>feature and option review"]
+    retrieval["semantic_retrieval<br/>local search"]
+  end
+  subgraph Services["Shared services"]
+    storage["storage<br/>drafts and history"]
+    ai["ai_adapter<br/>all AI calls"]
+    registry["Agent_Prompts.json<br/>seven specialist prompts"]
+  end
+  subgraph Outside["Data and outside services"]
+    library[("data/library.json<br/>local drafts")]
+    providers["OpenAI and Anthropic<br/>specialists"]
+    general["Ollama or compatible<br/>general assistant"]
+    voice["Transcription<br/>voice notes"]
+  end
+
+  launch --> cloud --> app
+  run --> app
+  app --> keys & assist & editor & audit
+  app --> storage
+  editor --> flow & core & learner
+  assist --> ai
+  flow --> spaces & search & decision & specialist
+  spaces --> authoring
+  search --> retrieval
+  audit --> specialist
+  authoring --> specialist
+  specialist --> decision & ai
+  decision --> core
+  storage --> core
+  storage -->|saves| library
+  ai -->|reads| registry
+  ai -->|calls| providers & general & voice
+
+  click launch "https://github.com/Jakecho/AI_psychometrics2/blob/main/deploy/item_studio/streamlit_app.py"
+  click cloud "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/cloud_entry.py"
+  click run "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/run.command"
+  click app "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/app.py"
+  click keys "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_specialist_keys.py"
+  click assist "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_assistant.py"
+  click editor "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_editor.py"
+  click flow "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_decision_workflow.py"
+  click spaces "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_authoring_spaces.py"
+  click search "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ui_semantic_retrieval.py"
+  click audit "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/validation_audit.py"
+  click learner "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/learner_view.py"
+  click core "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/core.py"
+  click decision "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/decision_model.py"
+  click specialist "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/specialist_workflow.py"
+  click authoring "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/authoring_spaces.py"
+  click retrieval "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/semantic_retrieval.py"
+  click storage "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/storage.py"
+  click ai "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev/ai_adapter.py"
+  click registry "https://github.com/Jakecho/AI_psychometrics2/blob/main/item%20dev%202/Family_Medicine_ItemDev_Agent_Prompts.json"
+```
+
 ## Project files
 
 | File | Role |
