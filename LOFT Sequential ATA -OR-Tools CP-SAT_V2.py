@@ -12,6 +12,8 @@ V2 changes from LOFT_squentialATA.py (left unchanged):
 - Target lines on the TIF/TCC plots; independent per-form constraint check (also exported).
 - Sequential loop in loft_v2_engine.SequentialAssembler (shared by Run All and Step; tested directly);
   seeded sampling for reproducible runs; cached bank loading; throttled live charts for long runs.
+- Hard and soft controls: length, enemies, bundles, exposure and overlap are always hard; content and
+  statistical targets are met when possible and may otherwise miss by a small, capped, reported amount.
 - Built-in synthetic sample pool (loft_sample_item_pool.csv) covering every constraint.
 
 Strategies from Cho (2025), Optimizing LOFT Test Assembly: Strategies for Exposure and Form Diversity:
@@ -224,6 +226,17 @@ with st.sidebar.expander("Targets & Tolerances", expanded=True):
     tcc_target_val = st.number_input("TCC Target (Expected Score)", min_value=0.0, value=0.0, step=1.0,
                                      help="0.0 = Disabled")
 
+with st.sidebar.expander("🎯 Hard and Soft Controls", expanded=True):
+    st.caption("Always hard: test length, enemies, item bundles, common and excluded items, exposure, and form overlap.")
+    soft_on = st.checkbox("Allow small misses on content and statistical targets", value=True,
+                          help="Every target is tried as a hard limit first. If no form meets them all, the closest "
+                               "form within these limits is used, and each miss is reported.")
+    s1, s2 = st.columns(2)
+    soft_content = s1.number_input("Max Content Miss (items)", 0, 10, 1, disabled=not soft_on,
+                                   help="Items above or below a domain, difficulty or media range.")
+    soft_stat = s2.number_input("Max Statistical Miss (× tolerance)", 0.0, 5.0, 1.0, 0.25, disabled=not soft_on,
+                                help="1.0 with a tolerance of 0.2 allows up to 0.2 beyond the tolerance.")
+
 with st.sidebar.expander("Dynamic Domains", expanded=False):
     st.caption("A maximum of 0 leaves the upper limit unrestricted.")
     domain_payload = {}
@@ -324,6 +337,7 @@ solver_config = {
     'apply_mean_diff': True, 'mean_diff_target': mean_diff, 'mean_diff_tolerance': mean_tol,
     'bundle_constraints': bundle_constraints, 'bundle_strategy': bundle_strategy,
     'common_items': common_ids, 'excluded_items': excluded_ids,
+    'soft_constraints': soft_on, 'soft_content_max': int(soft_content), 'soft_stat_max': float(soft_stat),
 }
 if has_image and (img_min > 0 or img_max > 0):
     solver_config['image_constraint'] = {'min': img_min, 'max': img_max if img_max > 0 else test_len, 'enabled': True}
@@ -430,13 +444,14 @@ def _utilization_chart(used_ids):
 
 def _overview_row(k, form):
     m = form['metrics']
-    failed = sum(r['status'] != 'Pass' for r in form['audit'])
+    failed = sum(r['status'] == 'Fail' for r in form['audit'])
+    missed = sum(r['status'] == 'Soft miss' for r in form['audit'])
     row = {'Form': f'Form {k}', 'N Items': len(form['selected_items']), 'Solver Status': form['solver_status'],
            'Solve Order': form['strategy']}
     if has_bundles:
         row.update({'Bundles': len(form['bundles']),
                     'Bundle Items': int(df[df['item_id'].isin(form['selected_items'])]['bundle_id'].ne('').sum())})
-    row.update({'Constraint Check': 'All pass' if not failed else f'{failed} failed',
+    row.update({'Constraint Check': f'{failed} failed' if failed else f'{missed} soft miss(es)' if missed else 'All pass',
                 'Solve (s)': round(form['wall_time'], 3), 'Attempts': form['attempts'],
                 'Mean B': round(m['mean_b'], 3), 'SD B': round(m['sd_b'], 3), 'TIF@θ': round(m['primary_tif'], 2),
                 'TCC@θ': round(m['primary_tcc'], 2), 'Mean P': round(m['mean_pvalue'], 3),
@@ -618,14 +633,17 @@ def _render_summary():
 
     st.markdown("### ✅ Constraint Check (recomputed independently of the solver)")
     audit = _audit_frame(forms)
-    failed = audit[audit['status'] != 'Pass']
-    if failed.empty:
+    failed, missed = audit[audit['status'] == 'Fail'], audit[audit['status'] == 'Soft miss']
+    if failed.empty and not missed.empty:
+        st.warning(f"All hard controls pass. {len(missed)} content or statistical target(s) were missed within the "
+                   "soft limits. Review them below.")
+    elif failed.empty:
         st.success(f"All {len(audit)} checks pass across {len(forms)} form(s).")
     else:
         st.error(f"{len(failed)} check(s) failed.")
-    pick = st.selectbox("Show checks for", ["Failed checks only", "All forms"] +
+    pick = st.selectbox("Show checks for", ["Failed checks and soft misses", "All forms"] +
                         [f"Form {i + 1}" for i in range(len(forms))], key='audit_pick')
-    shown = failed if pick.startswith("Failed") else audit if pick == "All forms" else audit[audit['Form'] == pick]
+    shown = audit[audit['status'] != 'Pass'] if pick.startswith("Failed") else audit if pick == "All forms" else audit[audit['Form'] == pick]
     st.dataframe(shown, width='stretch', hide_index=True)
 
     if len(forms) > 1:

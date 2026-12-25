@@ -229,6 +229,7 @@ class AssemblySettings:
     auto_domain_limits: bool = True
     domain_exposure_limits: Optional[Dict[str, int]] = None
     sampling_attempts: int = 10
+    soft_samples: int = 3                  # samples compared before a form with soft misses is accepted
     seed: Optional[int] = None
 
 
@@ -260,7 +261,30 @@ class SequentialAssembler:
         s, bank = self.settings, self.bank
         if self.common - set(bank['item_id']) or self.common & self.excluded or len(self.common) > s.test_length:
             return dict(ok=False, message="Invalid common items: check IDs, exclusions, and test length.", form=None)
-        last_error = ''
+        last_error, best = '', None
+
+        def accept(result, attempt, config):
+            ids = [str(x) for x in result['selected_forms'][0]]
+            if len(ids) != s.test_length or len(set(ids)) != s.test_length:
+                return dict(ok=False, message="Solver returned an invalid form length; no usage was recorded.", form=None)
+            self.tracker.record_usage(ids)
+            self.used_ids.update(ids)
+            subset = bank[bank['item_id'].isin(ids)]
+            b = subset['rasch_b'].to_numpy()
+            theta = s.solver_config.get('eval_points', {}).get('theta_mid', 0.0)
+            form = dict(selected_items=ids, solver_status=result['status'], strategy=result.get('strategy', 'joint'),
+                        bundles=(result.get('selected_bundles') or [[]])[0], attempts=attempt,
+                        soft_miss=float(result.get('soft_miss', 0.0)),
+                        wall_time=float(result.get('wall_time', 0.0)), audit=audit_form(bank, ids, config),
+                        metrics=dict(mean_b=float(b.mean()), sd_b=float(b.std(ddof=1)) if len(b) > 1 else 0.0,
+                                     primary_tif=calculate_tif(theta, b), primary_tcc=calculate_tcc(theta, b),
+                                     mean_pvalue=float(subset['pvalue'].mean()),
+                                     mean_pbs=float(subset['point_biserial'].mean())))
+            self.forms.append(form)
+            on_event('form', dict(form=form, index=len(self.forms)))
+            return dict(ok=True, message='', form=form)
+
+        soft_found = 0
         for attempt in range(1, s.sampling_attempts + 1):
             eligible = self.tracker.get_eligible_pool()
             eligible = complete_bundles_only(eligible[~eligible['item_id'].isin(self.excluded)], bank)
@@ -281,24 +305,17 @@ class SequentialAssembler:
                     return dict(ok=False, message=last_error, form=None)
                 on_event('retry', dict(status=status, attempt=attempt, message=last_error))
                 continue
-            ids = [str(x) for x in result['selected_forms'][0]]
-            if len(ids) != s.test_length or len(set(ids)) != s.test_length:
-                return dict(ok=False, message="Solver returned an invalid form length; no usage was recorded.", form=None)
-            self.tracker.record_usage(ids)
-            self.used_ids.update(ids)
-            subset = bank[bank['item_id'].isin(ids)]
-            b = subset['rasch_b'].to_numpy()
-            theta = s.solver_config.get('eval_points', {}).get('theta_mid', 0.0)
-            form = dict(selected_items=ids, solver_status=status, strategy=result.get('strategy', 'joint'),
-                        bundles=(result.get('selected_bundles') or [[]])[0], attempts=attempt,
-                        wall_time=float(result.get('wall_time', 0.0)), audit=audit_form(bank, ids, config),
-                        metrics=dict(mean_b=float(b.mean()), sd_b=float(b.std(ddof=1)) if len(b) > 1 else 0.0,
-                                     primary_tif=calculate_tif(theta, b), primary_tcc=calculate_tcc(theta, b),
-                                     mean_pvalue=float(subset['pvalue'].mean()),
-                                     mean_pbs=float(subset['point_biserial'].mean())))
-            self.forms.append(form)
-            on_event('form', dict(form=form, index=len(self.forms)))
-            return dict(ok=True, message='', form=form)
+            if result.get('soft_miss', 0) > 0:      # usable, but another sample may meet every target
+                soft_found += 1
+                if best is None or result['soft_miss'] < best[0]['soft_miss']:
+                    best = (result, attempt, config)
+                if soft_found < s.soft_samples:
+                    on_event('retry', dict(status='soft miss', attempt=attempt, message='Looking for a closer form.'))
+                    continue
+                break
+            return accept(result, attempt, config)
+        if best is not None:
+            return accept(*best)
         return dict(ok=False, form=None, message=f"Failed to assemble Form {len(self.forms) + 1} after "
                     f"{s.sampling_attempts} sampling attempts. {last_error} Relax constraints or increase the pool "
                     "multiplier/time limit.")

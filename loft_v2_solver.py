@@ -20,6 +20,11 @@ If a fill is infeasible, that bundle combination is cut off and stage 1 is solve
 Each stage stops once its objective is within ``stage_gap`` (default 1 %) of the proven bound; the joint
 model proves optimality unless ``joint_gap`` is set. Constraints that cannot bind are dropped before solving (an overlap cap above the reachable overlap, or a count
 bound looser than the number of eligible items).
+
+Hard and soft controls: test length, enemies, bundles, common/excluded items and form overlap are always hard.
+With ``soft_constraints`` on, content rows (domain, difficulty, media) and statistical rows (TIF, TCC, mean b)
+may miss their range by a small, capped amount. Every target is tried as a hard limit first; the soft model runs
+only when that finds no form, and it minimizes the total miss before maximizing information.
 """
 
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
@@ -107,6 +112,16 @@ def _bundle_limits(config):
     return out
 
 
+def _soft_caps(config):
+    """Largest allowed miss: (items per content row, multiple of the tolerance per statistical row); None = hard."""
+    if not config.get('soft_constraints'):
+        return None
+    content, statistical = config.get('soft_content_max', 1), config.get('soft_stat_max', 1.0)
+    if int(content) != content or content < 0 or not math.isfinite(statistical) or statistical < 0:
+        raise ValueError('Soft limits need a whole, nonnegative item count and a nonnegative tolerance multiple.')
+    return int(content), float(statistical)
+
+
 def _mean_target(config):
     points = config.get('eval_points', {})
     if config.get('apply_mean_diff'):
@@ -186,8 +201,8 @@ def _constraints(ctx):
     return rows
 
 
-def _solve(ctx, stage, fixed_bundles=None, cuts=()):
-    """Build and solve one stage: 'joint', 'bundles' or 'fill'."""
+def _solve(ctx, stage, fixed_bundles=None, cuts=(), soft=None):
+    """Build and solve one stage: 'joint', 'bundles' or 'fill'. `soft` (joint only): caps from _soft_caps."""
     units, n_forms, length, config = ctx['units'], ctx['n_forms'], ctx['length'], ctx['config']
     bundle_stage = stage == 'bundles'
     model = cp_model.CpModel()
@@ -231,6 +246,18 @@ def _solve(ctx, stage, fixed_bundles=None, cuts=()):
         if hi is not None and high_reach > hi:
             model.add(expr <= hi - const)
 
+    misses = []          # (slack variable, size of one full miss) per form and soft row
+
+    def soft_bound(f, name, lo_coef, hi_coef, lo, hi, unit, cap):
+        """lo - miss <= row <= hi + miss, with 0 <= miss <= cap (all in the row's own integer units)."""
+        miss = model.new_int_var(0, cap, f'miss_{name}_{f}')
+        for coef, limit, sign in ((lo_coef, lo, 1), (hi_coef, hi, -1)):
+            const = int(sum(coef[u] for u in constant[f]))
+            terms = [(v[f][u], int(coef[u])) for u in variable[f] if coef[u]]
+            row = cp_model.LinearExpr.weighted_sum([x for x, _ in terms] + [miss], [c for _, c in terms] + [sign])
+            model.add(row >= limit - const) if sign > 0 else model.add(row <= limit - const)
+        misses.append((miss, unit))
+
     size = np.array([unit['size'] for unit in units], np.int64)
     for f in range(n_forms):
         if bundle_stage:
@@ -239,6 +266,16 @@ def _solve(ctx, stage, fixed_bundles=None, cuts=()):
             bound(f, size, lo=length, hi=length)
 
     for name, kind, lo, hi, lo_coef, hi_coef in ctx['unit_constraints']:
+        if soft:
+            if kind == 'count':
+                low, high, unit, cap = lo, hi, 1, soft[0]
+            else:
+                low, high = _scaled(lo, ROUND_CEILING), _scaled(hi, ROUND_FLOOR)
+                unit = max(_scaled((hi - lo) / 2, ROUND_FLOOR), 1)       # one tolerance
+                cap = _scaled((hi - lo) / 2 * soft[1], ROUND_FLOOR)
+            for f in range(n_forms):
+                soft_bound(f, name, lo_coef, hi_coef, low, high, unit, cap)
+            continue
         if kind == 'count':
             for f in range(n_forms):
                 bound(f, lo_coef, lo=None if bundle_stage else lo, hi=hi)
@@ -282,9 +319,12 @@ def _solve(ctx, stage, fixed_bundles=None, cuts=()):
     extra_objective = []
     if bundle_stage:
         extra_objective = _look_ahead(model, ctx, v, constant, size)
+    # One full miss (one item, or one tolerance) outweighs all the information a form set could gain.
+    full_miss = 10 * (1 + int(np.sort(objective)[::-1][:length * n_forms].sum())) if misses else 0
     model.maximize(cp_model.LinearExpr.weighted_sum(
-        [x for f in range(n_forms) for x in v[f].values()] + extra_objective,
-        [int(objective[u]) for f in range(n_forms) for u in v[f]] + [1] * len(extra_objective)))
+        [x for f in range(n_forms) for x in v[f].values()] + extra_objective + [m for m, _ in misses],
+        [int(objective[u]) for f in range(n_forms) for u in v[f]] + [1] * len(extra_objective)
+        + [-max(1, full_miss // unit) for _, unit in misses]))
     invalid = model.validate()
     if invalid:
         return dict(status='ModelInvalid', message=invalid, wall_time=0.0)
@@ -308,6 +348,7 @@ def _solve(ctx, stage, fixed_bundles=None, cuts=()):
         chosen = [constant[f] + [u for u, x in v[f].items() if solver.value(x)] for f in range(n_forms)]
         out['units'] = chosen
         out['bundles'] = [{units[u]['bundle'] for u in c if units[u]['bundle']} for c in chosen]
+        out['soft_miss'] = float(sum(solver.value(m) / unit for m, unit in misses))
     return out
 
 
@@ -360,6 +401,15 @@ def _look_ahead(model, ctx, v, constant, size):
 
 
 def assemble_forms_with_cpsat(items_df, config, n_forms=1):
+    """Assemble Rasch forms: every constraint hard first, then capped soft misses if ``soft_constraints`` is on.
+
+    A soft result has strategy 'soft targets' and ``soft_miss`` > 0: the total miss, where 1 is one item on a
+    content row or one full tolerance on a statistical row.
+    """
+    return _assemble(items_df, config, n_forms, _soft_caps(config))
+
+
+def _assemble(items_df, config, n_forms, soft):
     """Assemble valid Rasch forms, returning selections only for feasible statuses.
 
     The LOFT dashboard calls this with one form and resamples between calls. Multi-form callers get disjoint
@@ -473,7 +523,16 @@ def assemble_forms_with_cpsat(items_df, config, n_forms=1):
         return dict(status=status, stage_status=result['status'], selected_forms=[[ids[i] for i in r] for r in rows],
                     selected_bundles=[sorted(b) for b in result['bundles']], objective_value=sum(form_objectives),
                     form_objectives=form_objectives, solver='CP-SAT', wall_time=wall, optimal=status == 'Optimal',
-                    strategy=strategy, bundle_stage_attempts=attempts)
+                    strategy=strategy, bundle_stage_attempts=attempts, soft_miss=result.get('soft_miss', 0.0))
+
+    def give_up(status, message, strategy, attempts, wall):
+        """No form meets every target as a hard limit: try capped misses before reporting failure."""
+        if soft and any(soft):
+            relaxed = _solve(ctx, 'joint', soft=soft)
+            if relaxed['status'] in FEASIBLE:
+                return finish(relaxed, 'soft targets', attempts, wall + relaxed['wall_time'])
+            message += ' Allowing the soft misses did not produce a form either.'
+        return failure(status, message, strategy=strategy, bundle_stage_attempts=attempts)
 
     strategy = config.get('bundle_strategy', 'two-stage')
     wall, attempts, cuts = 0.0, 0, []
@@ -487,7 +546,7 @@ def assemble_forms_with_cpsat(items_df, config, n_forms=1):
                 message = ('No combination of bundles meets the bundle requirements and limits in this active pool.'
                            if not cuts else 'Every bundle combination that meets the bundle requirements leaves '
                                             'no valid standalone fill in this active pool.')
-                return failure('Infeasible', message, strategy='two-stage', bundle_stage_attempts=attempts)
+                return give_up('Infeasible', message, 'two-stage', attempts, wall)
             if first['status'] not in FEASIBLE:
                 break
             second = _solve(ctx, 'fill', fixed_bundles=first['bundles'])
@@ -509,7 +568,7 @@ def assemble_forms_with_cpsat(items_df, config, n_forms=1):
     if result['status'] not in FEASIBLE:
         message = ('No form satisfies all selected constraints in this active pool.' if result['status'] == 'Infeasible'
                    else f"CP-SAT returned {result['status']}; no valid form is available. Try a longer time limit.")
-        return failure(result['status'], message, strategy=strategy, bundle_stage_attempts=attempts)
+        return give_up(result['status'], message, strategy, attempts, wall)
     return finish(result, strategy, attempts, wall)
 
 
@@ -517,7 +576,8 @@ def audit_form(items_df, selected_ids, config):
     """Recheck one assembled form against every configured constraint.
 
     Independent of the CP-SAT model: counts and sums are recomputed from the bank item by item.
-    Returns rows of (constraint, requirement, actual, status).
+    Returns rows of (constraint, requirement, actual, status). Status is Pass, Fail, or 'Soft miss' for a content or
+    statistical row outside its range but within the allowed soft limit.
     """
     df = items_df if items_df.attrs.get('loft_validated') else validate_item_bank(items_df)
     ids = [str(i) for i in selected_ids]
@@ -525,15 +585,17 @@ def audit_form(items_df, selected_ids, config):
     s = df[df.item_id.isin(id_set)]
     length = config['test_length']
     rows = []
+    soft_items, soft_multiple = _soft_caps(config) or (0, 0.0)
 
-    def add(name, requirement, actual, ok):
-        rows.append(dict(constraint=name, requirement=requirement, actual=actual, status='Pass' if ok else 'Fail'))
+    def add(name, requirement, actual, ok, soft_ok=False):
+        rows.append(dict(constraint=name, requirement=requirement, actual=actual,
+                         status='Pass' if ok else 'Soft miss' if soft_ok else 'Fail'))
 
     def count(name, n, limits, zero_is_disabled=True):
         lo, hi = int(limits.get('min', 0)), limits.get('max')
         if hi is None or (zero_is_disabled and hi == 0):
             hi = length
-        add(name, f'{lo}–{hi}', int(n), lo <= n <= hi)
+        add(name, f'{lo}–{hi}', int(n), lo <= n <= hi, lo - soft_items <= n <= hi + soft_items)
 
     add('Test length', str(length), len(ids), len(ids) == length == len(id_set) == len(s))
     common = {str(x) for x in config.get('common_items', [])}
@@ -579,17 +641,19 @@ def audit_form(items_df, selected_ids, config):
         if target > 0:
             theta, tol = points.get(f'theta_{key}', theta_mid), tolerances.get('tif', 0.2)
             value = float(rasch_information(theta, b).sum())
-            add(f'TIF at θ = {theta:g}', f'{target:g} ± {tol:g}', round(value, 4), abs(value - target) <= tol + 1e-9)
+            add(f'TIF at θ = {theta:g}', f'{target:g} ± {tol:g}', round(value, 4), abs(value - target) <= tol + 1e-9,
+                abs(value - target) <= tol * (1 + soft_multiple) + 1e-9)
     tcc_target = points.get('tcc_mid', 0)
     if points.get('tcc_enabled', tcc_target > 0) and tcc_target > 0:
         tol = tolerances.get('tcc', 0.5)
         value = float(rasch_probability(theta_mid, b).sum())
         add(f'TCC at θ = {theta_mid:g}', f'{tcc_target:g} ± {tol:g}', round(value, 4),
-            abs(value - tcc_target) <= tol + 1e-9)
+            abs(value - tcc_target) <= tol + 1e-9, abs(value - tcc_target) <= tol * (1 + soft_multiple) + 1e-9)
     target, tol = _mean_target(config)
     if target is not None:
         value = float(b.mean()) if len(b) else float('nan')
-        add('Mean Rasch b', f'{target:g} ± {tol:g}', round(value, 4), abs(value - target) <= tol + 1e-9)
+        add('Mean Rasch b', f'{target:g} ± {tol:g}', round(value, 4), abs(value - target) <= tol + 1e-9,
+            abs(value - target) <= tol * (1 + soft_multiple) + 1e-9)
     max_overlap = float(config.get('max_overlap', 1.0))
     worst = 0.0
     for past in config.get('previous_forms', []):
